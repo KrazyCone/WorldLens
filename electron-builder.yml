@@ -25,6 +25,11 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
 mac:
+  # No Apple Developer ID here, so sign ad-hoc. Without a signature macOS
+  # reports arm64 builds as damaged and refuses to launch them.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
   target:
     - target: dmg
       arch: [arm64, x64]

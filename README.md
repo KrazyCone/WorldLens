@@ -25,7 +25,13 @@ Download the latest installer from [GitHub Releases](https://github.com/KrazyCon
 - macOS: `WorldLens-x.y.z-mac-arm64.dmg` or the `x64` DMG for Intel Macs
 - Linux: AppImage (built by the same workflow, not a primary target)
 
-The app is unsigned. On macOS you may need to right-click the app and choose Open the first time. Windows SmartScreen will show a warning until releases are signed.
+The builds are ad-hoc signed, not signed with an Apple Developer ID and not notarized, so macOS Gatekeeper and Windows SmartScreen will still warn. On macOS, right-click the app and choose Open, or allow it under System Settings → Privacy & Security. If macOS says the app is damaged, clear the quarantine flag:
+
+```sh
+xattr -cr /Applications/WorldLens.app
+```
+
+Windows SmartScreen will show a warning until releases are signed with a trusted certificate.
 
 ## Using it
 
