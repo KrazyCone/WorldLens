@@ -1,0 +1,67 @@
+import type {
+  Dimension,
+  HardwareProfile,
+  ImportedChunkSummary,
+  ImportedChunkVolume,
+  LiveStatus,
+  MinecraftInstallation,
+  ModInstallResult,
+  UpdateStatus,
+  Waypoint,
+  WorldOpenResult,
+  WorldRecord,
+  XaeroImportResult,
+} from './types';
+
+export interface SaveFileOptions {
+  title: string;
+  defaultName: string;
+  filters: { name: string; extensions: string[] }[];
+}
+
+export interface OpenFileOptions {
+  title: string;
+  filters: { name: string; extensions: string[] }[];
+}
+
+export interface WorldLensApi {
+  version: string;
+  platform: string;
+  hardware(): Promise<HardwareProfile>;
+  storeGet(key: string): Promise<unknown>;
+  storeSet(key: string, value: unknown): Promise<void>;
+  listWorlds(): Promise<WorldRecord[]>;
+  saveWorld(record: WorldRecord): Promise<void>;
+  removeWorld(id: string): Promise<void>;
+  openWorldDialog(): Promise<WorldOpenResult | null>;
+  openWorldPath(path: string): Promise<WorldOpenResult>;
+  openArchiveDialog(): Promise<WorldOpenResult | null>;
+  closeWorld(): Promise<void>;
+  chunkSummary(cx: number, cz: number, dimension: Dimension): Promise<ImportedChunkSummary | null>;
+  chunkVolume(cx: number, cz: number, dimension: Dimension): Promise<ImportedChunkVolume | null>;
+  discoverMinecraft(): Promise<MinecraftInstallation[]>;
+  installCompanionMod(id: string): Promise<ModInstallResult>;
+  chooseSaveFile(options: SaveFileOptions): Promise<string | null>;
+  chooseOpenFile(options: OpenFileOptions): Promise<string | null>;
+  readTextFile(path: string): Promise<string>;
+  writeFile(path: string, data: Uint8Array | string): Promise<void>;
+  importXaero(path?: string): Promise<XaeroImportResult | null>;
+  exportXaero(waypoints: Waypoint[], path?: string): Promise<string | null>;
+  checkForUpdates(): Promise<UpdateStatus>;
+  downloadUpdate(): Promise<void>;
+  installUpdate(): Promise<void>;
+  getUpdateStatus(): Promise<UpdateStatus>;
+  onUpdateStatus(callback: (status: UpdateStatus) => void): () => void;
+  startLive(): Promise<LiveStatus>;
+  stopLive(): Promise<LiveStatus>;
+  getLiveStatus(): Promise<LiveStatus>;
+  onLiveState(callback: (status: LiveStatus) => void): () => void;
+  pushLiveWaypoints(waypoints: Waypoint[]): Promise<void>;
+  onNavigate(callback: (route: string) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    worldlens?: WorldLensApi;
+  }
+}

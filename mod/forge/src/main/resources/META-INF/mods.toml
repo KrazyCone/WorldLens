@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="worldlens"
+version="0.1.0"
+displayName="WorldLens Companion"
+description='''Sends client-visible world and player state to the WorldLens desktop app over a local, token-protected bridge.'''
+
+[[dependencies.worldlens]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.worldlens]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20,1.21)"
+    ordering="NONE"
+    side="CLIENT"

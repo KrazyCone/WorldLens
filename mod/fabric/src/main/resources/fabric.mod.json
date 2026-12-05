@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "worldlens",
+  "version": "0.1.0",
+  "name": "WorldLens Companion",
+  "description": "Sends client-visible world and player state to the WorldLens desktop app over a local, token-protected bridge.",
+  "authors": ["WorldLens"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.worldlens.companion.WorldLensFabric"]
+  },
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

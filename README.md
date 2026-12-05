@@ -1,1 +1,123 @@
 # WorldLens
+
+WorldLens is a desktop app for looking inside Minecraft Java worlds. Type a seed or open a save, then explore the terrain in 2D and 3D, find structures and ores, keep waypoints, and turn a build into a printable model.
+
+It is built around real world generation rather than a lookalike. Biomes, structure positions, ore candidates and the 3D terrain come from [cubiomes](https://github.com/Cubitect/cubiomes), an MIT-licensed reconstruction of Minecraft's Java world-generation code. Imported worlds are read directly from their region files.
+
+## What works today
+
+- **Seed worlds** for Java Edition 1.7 through 1.21.11 and the newer 26.x releases. Biomes, spawn, slime chunks, structures, strongholds, mineshafts and ore candidates are generated from the seed and the selected version.
+- **World import** from a folder, a ZIP backup, or a modpack archive. WorldLens reads `level.dat` and Anvil region files, including the 1.18+ section format, and shows the real surface, blocks and biomes from the save.
+- **2D map** with biome and shaded-terrain styles, layer toggles, structure markers, slime chunks, chunk grid, waypoints, coordinates and a click inspector. Overworld, Nether and End are supported.
+- **3D viewer** that builds chunk meshes from the game's density volume at block resolution, with mountains, water, caves, biome surface colours, free-fly and orbit cameras, level-of-detail loading and culling.
+- **X-ray and ore finder** with Y and distance filters. Seed results are marked predicted; imported results are marked verified because they come from real blocks.
+- **Structures** search with filters, a minimap, expected loot tables, and one-click waypoints or map/viewer jumps.
+- **Waypoints** with names, colours, icons, descriptions and visibility. Xaero's Minimap waypoint files can be imported and exported.
+- **3D printing** with chunk selection, Y range, flat base, hollowing, bed fitting, model splitting, and STL, 3MF, OBJ and GLB export. Every model is checked for closed, manifold geometry before export is offered.
+- **Live Minecraft** connection through a local, token-protected WebSocket bridge and the companion mod source in [`mod/`](mod/README.md).
+- Dark and light themes, an adjustable accent colour, performance presets and saved layout settings.
+
+## Install
+
+Download the latest installer from [GitHub Releases](https://github.com/KrazyCone/WorldLens/releases):
+
+- Windows 10/11: `WorldLens-x.y.z-win-x64.exe`
+- macOS: `WorldLens-x.y.z-mac-arm64.dmg` or the `x64` DMG for Intel Macs
+- Linux: AppImage (built by the same workflow, not a primary target)
+
+The app is unsigned. On macOS you may need to right-click the app and choose Open the first time. Windows SmartScreen will show a warning until releases are signed.
+
+## Using it
+
+1. Open the Dashboard.
+2. Enter a seed, pick the Minecraft version, and press Generate world. Or use Import save folder / Import ZIP.
+3. The World Map opens at spawn. Click a point to inspect its biome, surface height and coordinates.
+4. Switch to 3D Viewer for the full terrain, or use Structures and X-ray to search.
+5. Add waypoints from the map, a structure, or a 3D click.
+6. In 3D Printing, select chunks, generate the model, check the validation result, and export.
+
+More detail, including keyboard controls and the live setup, is in [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
+
+## What is not finished
+
+These are known gaps, not hidden behaviour:
+
+- **Bedrock Edition** world generation and world import are not implemented. Bedrock folders are detected and reported instead of being opened incorrectly.
+- **Modded world generation** is not implementable without running the mods' own generators. Imported modded saves show unknown blocks by their registry names; seed generation only covers vanilla generation.
+- **Ore positions from a seed are predictions** from Minecraft's ore placement code, not a scan of a save. The UI labels them as predicted.
+- **The 2D map's height shading** is sampled at 1:4 scale. The 3D viewer uses the full density volume, so the two can differ slightly at cliff edges.
+- **The companion mod** source and build files are included, but this repository has not produced a published mod JAR. Build instructions and the wire protocol are in [`mod/README.md`](mod/README.md). No CurseForge page exists yet.
+- **Multiplayer tracking** is client-side only. Other players appear only when the companion mod reports them, and only information the Minecraft client can see is sent.
+- Installers are produced by the release workflow on Windows and macOS runners. Building them requires those operating systems; see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
+## Building from source
+
+Requirements: Node.js 22 or newer, npm 10 or newer.
+
+```bash
+npm ci
+npm run build
+npm test
+```
+
+Run the renderer in a browser for development:
+
+```bash
+npm run dev:web
+```
+
+Run the desktop app (needs a graphical session):
+
+```bash
+npm start
+```
+
+The world generator is a committed WebAssembly build of cubiomes. You only need to rebuild it if you change `native/`:
+
+```bash
+# unpack a WASI SDK to .wasi-sdk/ or set WASI_SDK_PATH
+npm run build:wasm
+```
+
+Packaging uses electron-builder:
+
+```bash
+npm run dist:win    # on Windows
+npm run dist:mac    # on macOS
+npm run dist:linux  # on Linux
+```
+
+Installers are written to `release/`. The updater reads GitHub Releases, so packaged builds should be published from this repository.
+
+## Tests
+
+`npm test` runs 37 tests with no network or game client:
+
+- known seed-262 vectors from the generator, including the mushroom-fields biome at the origin, the village at 192,208, spawn, strongholds and block terrain
+- a synthetic Anvil save (level.dat plus region file) covering surface blocks, biomes, volumes, structure starts and missing chunks
+- the 3D mesher and print exporters, including manifold checks, STL/3MF/OBJ/GLB output and model splitting
+- Xaero export/import round-trips
+- engine terrain meshing in the viewer
+
+See [`docs/TESTING.md`](docs/TESTING.md) for manual checks and what still needs a real Minecraft client or GPU.
+
+## Repository layout
+
+```
+src/main/        Electron main process: window, IPC, world import, Xaero, live bridge, updates
+src/preload/     Typed bridge exposed to the renderer
+src/renderer/    React interface, map, viewer, analysis and printing features
+src/shared/      Types and contracts shared across processes
+native/          cubiomes sources and the C wrapper compiled to WASM
+engine/          Built WebAssembly engine
+scripts/         WASM build and packaging helpers
+mod/             Minecraft companion mod (Fabric, Forge, NeoForge)
+tests/           Engine, save import, exporter and Waypoint tests
+docs/            User guide, compatibility notes, development and testing docs
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+World generation would not be possible without cubiomes by Cubitect, also MIT licensed. Minecraft is a trademark of Mojang Synergies AB. WorldLens is an independent project and is not affiliated with Mojang or Microsoft.

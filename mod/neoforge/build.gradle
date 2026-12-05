@@ -1,0 +1,36 @@
+plugins {
+    id 'net.neoforged.moddev' version '1.0.21'
+    id 'java'
+}
+
+version = project.mod_version
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+neoForge {
+    version = project.neo_version
+    runs {
+        client {
+            client()
+        }
+    }
+    mods {
+        worldlens {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs += ['../common/src/main/java']
+        }
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}

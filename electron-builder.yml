@@ -1,0 +1,42 @@
+appId: com.worldlens.app
+productName: WorldLens
+copyright: Copyright © 2026 WorldLens
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: engine/wl_engine.wasm
+    to: engine/wl_engine.wasm
+  - from: build/mod
+    to: mod
+asar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: WorldLens-${version}-win-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  category: public.app-category.developer-tools
+  artifactName: WorldLens-${version}-mac-${arch}.${ext}
+linux:
+  target:
+    - AppImage
+  category: Utility
+  artifactName: WorldLens-${version}-linux-${arch}.${ext}
+publish:
+  provider: github
+  owner: KrazyCone
+  repo: WorldLens
+  releaseType: release

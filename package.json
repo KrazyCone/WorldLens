@@ -1,0 +1,51 @@
+{
+  "name": "worldlens",
+  "productName": "WorldLens",
+  "version": "0.1.0",
+  "description": "Minecraft world explorer: seed maps, 3D terrain, structures, ores, waypoints and 3D printing exports.",
+  "main": "dist/main/index.js",
+  "license": "MIT",
+  "author": {
+    "name": "WorldLens"
+  },
+  "private": true,
+  "scripts": {
+    "dev:web": "vite --host 0.0.0.0 --port 5173",
+    "dev:renderer": "vite build --watch",
+    "build": "npm run build:renderer && npm run build:main",
+    "build:renderer": "vite build",
+    "build:main": "tsc -p tsconfig.main.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit",
+    "test": "vitest run",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && npm run stage:mod && electron-builder",
+    "dist:win": "npm run build && npm run stage:mod && electron-builder --win",
+    "dist:mac": "npm run build && npm run stage:mod && electron-builder --mac",
+    "dist:linux": "npm run build && npm run stage:mod && electron-builder --linux",
+    "stage:mod": "node scripts/stage-mod.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2",
+    "three": "^0.181.0",
+    "ws": "^8.18.3",
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.9.2",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "@types/three": "^0.181.0",
+    "@types/ws": "^8.18.1",
+    "@types/yauzl": "^2.10.3",
+    "@vitejs/plugin-react": "^5.0.4",
+    "electron": "^38.4.0",
+    "electron-builder": "^26.0.12",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.12",
+    "vitest": "^3.2.4",
+    "zustand": "^5.0.8"
+  }
+}

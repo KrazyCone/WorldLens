@@ -1,0 +1,238 @@
+.viewer-page {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 0%, #1a2634 0%, #0a0e13 70%);
+}
+
+[data-theme='light'] .viewer-page {
+  background: radial-gradient(circle at 50% 0%, #dce7f1 0%, #eef1f4 70%);
+}
+
+.viewer-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.viewer-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  cursor: crosshair;
+}
+
+.viewer-canvas:active {
+  cursor: grabbing;
+}
+
+.viewer-hud {
+  position: absolute;
+  z-index: 12;
+  display: grid;
+  gap: 8px;
+  max-width: min(330px, calc(100vw - 28px));
+  pointer-events: none;
+}
+
+.viewer-hud > * {
+  pointer-events: auto;
+}
+
+.viewer-hud.top-left {
+  top: 14px;
+  left: 14px;
+}
+
+.viewer-hud.top-right {
+  top: 14px;
+  right: 14px;
+  width: 268px;
+}
+
+.viewer-hud.bottom-left {
+  bottom: 14px;
+  left: 14px;
+}
+
+.viewer-hud.bottom-right {
+  bottom: 14px;
+  right: 14px;
+  width: 300px;
+}
+
+.viewer-hud.bottom-center {
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.viewer-card {
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(9px);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.viewer-card.tight {
+  padding: 8px 10px;
+}
+
+.viewer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.viewer-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: var(--text-faint);
+  font-weight: 650;
+}
+
+.viewer-metric {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.viewer-metric strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.viewer-legend {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.viewer-legend kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text);
+}
+
+.viewer-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.viewer-wp-list {
+  display: grid;
+  gap: 4px;
+  max-height: 210px;
+  overflow: auto;
+}
+
+.viewer-wp {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.viewer-wp:hover {
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+
+.viewer-wp .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.viewer-wp .coords {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.viewer-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  z-index: 30;
+  padding: 24px;
+}
+
+.viewer-overlay-card {
+  max-width: 430px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 18px;
+  display: grid;
+  gap: 8px;
+  box-shadow: var(--shadow);
+}
+
+.viewer-structure-card {
+  display: grid;
+  gap: 7px;
+}
+
+.viewer-structure-card .head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.viewer-structure-card .head .marker {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+}
+
+@media (max-width: 980px) {
+  .viewer-hud.bottom-left {
+    display: none;
+  }
+  .viewer-hud.top-right {
+    width: 220px;
+  }
+}
+
+@media (max-width: 720px) {
+  .viewer-hud.top-right,
+  .viewer-hud.bottom-right {
+    display: none;
+  }
+}

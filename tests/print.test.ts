@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest';
+import { to3MF, toBinarySTL, toGLB, toOBJ } from '../src/renderer/features/print/exporters';
+import { meshVoxelWorld } from '../src/renderer/features/print/mesher';
+import type { VoxelWorld } from '../src/renderer/features/print/types';
+import { validateMesh } from '../src/renderer/features/print/validate';
+import { applyHollow, buildVoxelWorld, planSplit, repairNonManifoldContacts, sliceWorld } from '../src/renderer/features/print/voxels';
+import { listZipEntries } from '../src/renderer/features/print/zip';
+import type { ChunkTerrain } from '../src/renderer/engine/client';
+
+function makeWorld(
+  width: number,
+  depth: number,
+  height: number,
+  fill: (x: number, y: number, z: number) => boolean,
+  palette: [number, number, number][] = [[120, 150, 90]],
+): VoxelWorld {
+  const solid = new Uint8Array(width * depth * height);
+  const color = new Uint16Array(width * depth * height);
+  let solidCount = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      for (let z = 0; z < depth; z++) {
+        if (!fill(x, y, z)) continue;
+        const index = y * width * depth + x * depth + z;
+        solid[index] = 1;
+        color[index] = 0;
+        solidCount++;
+      }
+    }
+  }
+  return { width, depth, height, minX: 0, minY: 0, minZ: 0, solid, color, palette, solidCount };
+}
+
+function flatChunk(): ChunkTerrain {
+  const minY = 60;
+  const height = 12;
+  const solid = new Uint8Array(256 * height);
+  const surface = new Int32Array(256).fill(65);
+  const biomes = new Int32Array(256).fill(1);
+  for (let column = 0; column < 256; column++) {
+    solid[column * height + 4] = 1;
+  }
+  return { cx: 0, cz: 0, dimension: 'overworld', minY, height, solid, surface, biomes };
+}
+
+describe('mesher', () => {
+  it('produces a closed 12-triangle cube', () => {
+    const mesh = meshVoxelWorld(makeWorld(1, 1, 1, () => true));
+    expect(mesh.indices.length / 3).toBe(12);
+    expect(mesh.positions.length / 3).toBe(8);
+    const report = validateMesh(mesh);
+    expect(report.watertight).toBe(true);
+    expect(report.shells).toBe(1);
+    expect(report.ok).toBe(true);
+  });
+
+  it('merges the interior face of two adjacent cubes', () => {
+    const mesh = meshVoxelWorld(makeWorld(2, 1, 1, () => true));
+    expect(mesh.indices.length / 3).toBe(20);
+    const report = validateMesh(mesh);
+    expect(report.watertight).toBe(true);
+    expect(report.nonManifoldEdges).toBe(0);
+  });
+
+  it('keeps a single layer when hollowing thin terrain', () => {
+    const world = makeWorld(6, 6, 6, (_x, _y, z) => z === 0);
+    const hollow = applyHollow(world, 3);
+    expect(hollow.solidCount).toBe(world.solidCount);
+    expect(validateMesh(meshVoxelWorld(hollow)).watertight).toBe(true);
+  });
+
+  it('hollows a solid cube without opening the surface', () => {
+    const world = makeWorld(5, 5, 5, () => true);
+    const hollow = applyHollow(world, 1);
+    expect(hollow.solidCount).toBe(125 - 27);
+    const report = validateMesh(meshVoxelWorld(hollow));
+    expect(report.watertight).toBe(true);
+    expect(report.shells).toBe(2);
+  });
+
+  it('fills diagonal pinch points so the surface is manifold', () => {
+    const world = makeWorld(2, 1, 2, (x, y, z) => z === 0 && ((x === 0 && y === 0) || (x === 1 && y === 1)));
+    expect(validateMesh(meshVoxelWorld(world)).watertight).toBe(false);
+    const repaired = repairNonManifoldContacts(world);
+    expect(repaired.solidCount).toBe(3);
+    expect(validateMesh(meshVoxelWorld(repaired)).watertight).toBe(true);
+  });
+
+  it('slices a hollow model into closed pieces', () => {
+    const world = makeWorld(40, 40, 40, () => true);
+    const plan = planSplit({ width: 40, depth: 40, height: 40 }, 1, { x: 20, y: 20, z: 20 }, 0);
+    expect(plan.count).toBe(8);
+    const piece = sliceWorld(world, 0, 20, 0, 40, 0, 40);
+    const report = validateMesh(meshVoxelWorld(piece));
+    expect(report.watertight).toBe(true);
+    expect(report.shells).toBe(1);
+  });
+});
+
+describe('terrain assembly', () => {
+  it('colours the surface and adds a flat base', () => {
+    const world = buildVoxelWorld({
+      chunks: [flatChunk()],
+      unitsPerBlock: 1,
+      yMin: 62,
+      yMax: 70,
+      baseVoxels: 2,
+      hollow: false,
+      wallVoxels: 1,
+      baseColor: [80, 80, 80],
+      columnPalette: () => ({ surface: [96, 158, 58], soil: [134, 96, 67], stone: [125, 125, 125] }),
+    });
+    expect(world.minY).toBe(60);
+    expect(world.solidCount).toBe(256 * 3);
+    expect(world.palette.length).toBeGreaterThanOrEqual(2);
+    const report = validateMesh(meshVoxelWorld(world));
+    expect(report.watertight).toBe(true);
+    expect(report.blocks).toBe(768);
+  });
+
+  it('scales and splits against the printer bed', () => {
+    const plan = planSplit({ width: 200, depth: 50, height: 40 }, 2, { x: 200, y: 200, z: 200 });
+    expect(plan.nx).toBe(3);
+    expect(plan.nz).toBe(1);
+    expect(plan.count).toBe(3);
+  });
+});
+
+describe('exporters', () => {
+  const mesh = meshVoxelWorld(makeWorld(2, 2, 2, () => true));
+
+  it('writes a binary STL with the right triangle count', () => {
+    const bytes = toBinarySTL(mesh, 2);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(view.getUint32(80, true)).toBe(mesh.indices.length / 3);
+    expect(bytes.length).toBe(84 + 50 * (mesh.indices.length / 3));
+  });
+
+  it('writes a valid 3MF zip with a model part', () => {
+    const bytes = to3MF(mesh, 2, 'Test');
+    expect(bytes[0]).toBe(0x50);
+    expect(bytes[1]).toBe(0x4b);
+    const entries = listZipEntries(bytes);
+    expect(entries).toContain('[Content_Types].xml');
+    expect(entries).toContain('_rels/.rels');
+    expect(entries).toContain('3D/3dmodel.model');
+    const text = new TextDecoder().decode(bytes);
+    expect(text).toContain('<basematerials');
+    expect(text).toContain('<triangle');
+  });
+
+  it('writes OBJ and MTL content', () => {
+    const { obj, mtl } = toOBJ(mesh, 1, 'model');
+    expect(obj).toContain('mtllib model.mtl');
+    expect(obj).toMatch(/^v \d/m);
+    expect(obj).toMatch(/^f \d+ \d+ \d+/m);
+    expect(mtl).toContain('newmtl worldlens_0');
+  });
+
+  it('writes a GLB with a valid glTF JSON chunk', () => {
+    const bytes = toGLB(mesh, 1, 'Test');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(view.getUint32(0, true)).toBe(0x46546c67);
+    expect(view.getUint32(4, true)).toBe(2);
+    const jsonLength = view.getUint32(12, true);
+    expect(view.getUint32(16, true)).toBe(0x4e4f534a);
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+    expect(json.meshes[0].primitives[0].attributes.POSITION).toBe(0);
+    expect(json.accessors[0].count).toBe(mesh.positions.length / 3);
+  });
+});
