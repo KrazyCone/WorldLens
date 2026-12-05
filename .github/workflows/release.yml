@@ -33,7 +33,6 @@ jobs:
             args: --linux
             platform: linux
     runs-on: ${{ matrix.os }}
-    if: github.event_name == 'push' || !inputs.platform || inputs.platform == 'all' || inputs.platform == matrix.platform
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,5 +44,6 @@ jobs:
       - run: npm run build
       - run: npm run stage:mod
       - run: npx electron-builder ${{ matrix.args }} --publish always
+        if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == matrix.platform
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
