@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Fixed the macOS build starting with no visible window. The window now opens immediately instead of waiting for a first paint, so a slow or failed renderer can no longer leave WorldLens running in the background with nothing on screen.
+- Startup steps, renderer crashes and page-load failures are written to `~/Library/Logs/WorldLens/main.log`, and a failed load now shows a readable error page instead of an empty window.
+- Renderer files are read directly from the app bundle instead of going through Electron's file protocol.
+- Opening WorldLens a second time now reveals the existing window rather than doing nothing.
+
 ## 0.1.0
 
 First working build.

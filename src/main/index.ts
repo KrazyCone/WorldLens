@@ -1,17 +1,45 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import type { OpenFileOptions, SaveFileOptions } from '../shared/api';
 import type { Dimension, HardwareProfile, UpdateStatus, Waypoint } from '../shared/types';
 import { LiveBridge } from './live';
+import { log, logFile, reportFatal } from './logging';
 import { discoverMinecraft, installCompanionMod, standardSearchPaths } from './minecraft';
 import { LocalStore } from './store';
 import { UpdateService } from './updater';
 import { WorldSession } from './world';
 import { exportXaero, importXaero } from './xaero';
+
+log('main starting', {
+  version: app.getVersion(),
+  electron: process.versions.electron,
+  chrome: process.versions.chrome,
+  node: process.versions.node,
+  platform: process.platform,
+  arch: process.arch,
+  packaged: app.isPackaged,
+  resources: process.resourcesPath,
+  logFile: logFile(),
+});
+
+process.on('uncaughtException', (error) => reportFatal('WorldLens hit an unexpected error', error));
+process.on('unhandledRejection', (reason) => log('unhandled rejection', reason));
+app.on('will-finish-launching', () => log('app will-finish-launching'));
+app.once('ready', () => log('app ready'));
+app.on('child-process-gone', (_event, details) => log('child process gone', details));
+app.on('activate', () => {
+  if (!app.isReady()) return;
+  if (!window || window.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+});
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -291,14 +319,67 @@ function registerIpc() {
   ipcMain.handle('system:paths', () => standardSearchPaths());
 }
 
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+};
+
+function escapeHtml(value: string) {
+  return value.replace(/[&<>\"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[character] ?? character);
+}
+
+/** Replace the page with a readable error instead of leaving an empty window. */
+function showLoadFailure(win: BrowserWindow, summary: string) {
+  const html = `<!doctype html>
+<html><head><meta charset="utf-8"><title>WorldLens could not start</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:flex;align-items:center;justify-content:center;background:#0c0f13;color:#e6edf3;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  main{max-width:620px;padding:32px}
+  h1{margin:0 0 10px;font-size:20px}
+  p{margin:8px 0;color:#9aa7b4}
+  code{display:inline-block;padding:2px 5px;border-radius:4px;background:#1a212a;color:#d7e2ec;word-break:break-all}
+  button{margin-top:18px;padding:8px 14px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font:inherit;cursor:pointer}
+</style></head>
+<body><main>
+  <h1>WorldLens could not open its interface</h1>
+  <p>${escapeHtml(summary)}</p>
+  <p>The startup log has the details:</p>
+  <p><code>${escapeHtml(logFile())}</code></p>
+  <button onclick="window.close()">Close WorldLens</button>
+</main></body></html>`;
+  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((error) => log('failure page could not load', error));
+  if (!win.isVisible()) win.show();
+}
+
 function createWindow() {
-  window = new BrowserWindow({
+  if (window && !window.isDestroyed()) {
+    window.show();
+    window.focus();
+    return;
+  }
+  const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
     backgroundColor: '#0c0f13',
-    show: false,
+    // Show immediately. Waiting for ready-to-show means any renderer problem
+    // leaves a running app with no window at all.
+    show: true,
     title: 'WorldLens',
     autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: {
@@ -309,55 +390,112 @@ function createWindow() {
       webgl: true,
     },
   });
-  window.once('ready-to-show', () => window?.show());
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  window = win;
+
+  let settled = false;
+  const fail = (summary: string, detail: unknown) => {
+    log('window load failure', summary, detail);
+    if (settled || win.isDestroyed()) return;
+    settled = true;
+    clearTimeout(watchdog);
+    showLoadFailure(win, summary);
+  };
+  const watchdog = setTimeout(() => {
+    if (settled || win.isDestroyed()) return;
+    log('window load watchdog fired');
+    settled = true;
+    showLoadFailure(win, 'The interface did not finish loading. This usually points to a renderer or graphics problem.');
+  }, 20000);
+
+  win.once('ready-to-show', () => {
+    log('window ready-to-show');
+    win.show();
+  });
+  win.webContents.on('did-finish-load', () => {
+    settled = true;
+    clearTimeout(watchdog);
+    log('window did-finish-load', win.webContents.getURL().slice(0, 120));
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    fail(`The interface failed to load (${errorDescription}).`, { errorCode, validatedURL });
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    log('renderer process gone', details);
+    fail(`The interface process stopped (${details.reason}).`, details);
+  });
+  win.webContents.on('preload-error', (_event, preloadPath, error) => log('preload error', preloadPath, error));
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+
   const devUrl = process.env.WORLDLENS_DEV_URL;
-  if (devUrl) void window.loadURL(devUrl);
-  else void window.loadURL('app://worldlens/index.html');
-  window.on('closed', () => {
+  if (devUrl) void win.loadURL(devUrl).catch((error) => fail('Could not load the development server.', error));
+  else void win.loadURL('app://worldlens/index.html').catch((error) => fail('Could not open the WorldLens interface.', error));
+
+  win.on('closed', () => {
+    clearTimeout(watchdog);
     window = null;
   });
 }
 
-app.whenReady().then(async () => {
-  store = new LocalStore(path.join(app.getPath('userData'), 'data'));
-  await store.load();
+async function start() {
+  try {
+    log('startup', { userData: app.getPath('userData') });
+    store = new LocalStore(path.join(app.getPath('userData'), 'data'));
+    await store.load().catch((error) => log('store could not be loaded', error));
 
-  updates = new UpdateService((status: UpdateStatus) => send('updates:status', status));
-  live = new LiveBridge({
-    dataDir: path.join(app.getPath('userData'), 'data'),
-    installations: () => discoverMinecraft(),
-    onStatus: (status) => send('live:state', status),
-  });
+    updates = new UpdateService((status: UpdateStatus) => send('updates:status', status));
+    live = new LiveBridge({
+      dataDir: path.join(app.getPath('userData'), 'data'),
+      installations: () => discoverMinecraft(),
+      onStatus: (status) => send('live:state', status),
+    });
 
-  protocol.handle('app', async (request) => {
-    const url = new URL(request.url);
-    if (url.hostname !== 'worldlens') return new Response('Not found', { status: 404 });
-    const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
-    const resolved = path.normalize(path.join(rendererDir, requested));
-    if (!resolved.startsWith(rendererDir + path.sep) && resolved !== path.join(rendererDir, 'index.html')) {
-      return new Response('Forbidden', { status: 403 });
+    protocol.handle('app', async (request) => {
+      try {
+        const url = new URL(request.url);
+        if (url.hostname !== 'worldlens') return new Response('Not found', { status: 404 });
+        const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+        const resolved = path.normalize(path.join(rendererDir, requested));
+        if (resolved !== rendererDir && !resolved.startsWith(rendererDir + path.sep)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const body = await readFile(resolved);
+        return new Response(new Uint8Array(body), {
+          headers: { 'content-type': MIME_TYPES[path.extname(resolved).toLowerCase()] ?? 'application/octet-stream' },
+        });
+      } catch (error) {
+        log('renderer request failed', request.url, error);
+        return new Response('Not found', { status: 404 });
+      }
+    });
+
+    registerIpc();
+    buildMenu();
+    createWindow();
+    log('window created');
+
+    // Starting the bridge must never delay or block the window.
+    void live
+      .start()
+      .then((status) => log('live bridge started', status))
+      .catch((error) => log('live bridge could not start', error));
+  } catch (error) {
+    reportFatal('WorldLens could not finish starting', error);
+    if (!window) {
+      try {
+        createWindow();
+      } catch (windowError) {
+        log('window fallback failed', windowError);
+      }
     }
-    try {
-      return await net.fetch(pathToFileURL(resolved).toString());
-    } catch {
-      return new Response('Not found', { status: 404 });
-    }
-  });
+  }
+}
 
-  registerIpc();
-  buildMenu();
-  createWindow();
-  await live.start().catch(() => {});
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
+app.whenReady().then(() => void start());
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -369,13 +507,18 @@ app.on('before-quit', () => {
 });
 
 const lock = app.requestSingleInstanceLock();
+log('single instance lock', lock);
 if (!lock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (window) {
-      if (window.isMinimized()) window.restore();
-      window.focus();
+    log('second instance requested');
+    if (!window || window.isDestroyed()) {
+      if (app.isReady()) createWindow();
+      return;
     }
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
   });
 }

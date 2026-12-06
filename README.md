@@ -33,6 +33,23 @@ xattr -cr /Applications/WorldLens.app
 
 Windows SmartScreen will show a warning until releases are signed with a trusted certificate.
 
+If WorldLens starts but no window appears:
+
+1. Quit every running copy first (Activity Monitor → WorldLens → Quit), then open it once.
+2. Read the startup log at `~/Library/Logs/WorldLens/main.log`. It records each startup step, renderer crashes and page-load errors.
+3. You can see the same messages live by starting the app from Terminal:
+
+   ```sh
+   /Applications/WorldLens.app/Contents/MacOS/WorldLens
+   ```
+
+4. macOS 26 can keep a launch block on one particular copy of an app. If the Dock icon keeps bouncing, no window appears and the log file is never created, copy the app to a new location and open that copy:
+
+   ```sh
+   cp -R /Applications/WorldLens.app ~/Desktop/WorldLens.app
+   open ~/Desktop/WorldLens.app
+   ```
+
 ## Using it
 
 1. Open the Dashboard.
