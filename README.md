@@ -23,7 +23,7 @@ It is built around real world generation rather than a lookalike. Biomes, struct
 Download the latest installer from [GitHub Releases](https://github.com/KrazyCone/WorldLens/releases):
 
 - Windows 10/11: `WorldLens-x.y.z-win-x64.exe`
-- macOS: `WorldLens-x.y.z-mac-arm64.dmg` or the `x64` DMG for Intel Macs
+- macOS: `WorldLens-x.y.z-mac-arm64.dmg` for Apple Silicon (M-series) Macs, or the `x64` DMG for Intel Macs. On an Apple Silicon Mac, use the `arm64` file rather than the Intel one.
 - Linux: AppImage (built by the same workflow, not a primary target)
 
 The builds are ad-hoc signed, not signed with an Apple Developer ID and not notarized, so macOS Gatekeeper and Windows SmartScreen will still warn. On macOS, right-click the app and choose Open, or allow it under System Settings → Privacy & Security. If macOS says the app is damaged, clear the quarantine flag:
@@ -37,7 +37,7 @@ Windows SmartScreen will show a warning until releases are signed with a trusted
 If WorldLens starts but no window appears:
 
 1. Quit every running copy first (Activity Monitor → WorldLens → Quit), then open it once.
-2. Read the startup log at `~/Library/Logs/WorldLens/main.log`. It records each startup step, renderer crashes and page-load errors.
+2. Since 0.1.3 a “Starting WorldLens…” window should appear immediately. If it stays on that page, read the startup log at `~/Library/Logs/WorldLens/main.log`. It records each startup step (shell window, settings, services, interface), renderer crashes and page-load errors.
 3. You can see the same messages live by starting the app from Terminal:
 
    ```sh
@@ -116,7 +116,7 @@ Installers are written to `release/`. The updater reads GitHub Releases, so pack
 
 ## Tests
 
-`npm test` runs 51 tests with no network or game client:
+`npm test` runs 56 tests with no network or game client:
 
 - known seed-262 vectors from the generator, including the mushroom-fields biome at the origin, the village at 192,208, spawn, strongholds and block terrain
 - a synthetic Anvil save (level.dat plus region file) covering surface blocks, biomes, volumes, structure starts and missing chunks

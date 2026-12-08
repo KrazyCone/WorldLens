@@ -53,6 +53,7 @@ const idleLive: LiveStatus = { running: false, port: 0, paired: false, players: 
 const browserApi: WorldLensApi = {
   version: '0.1.0',
   platform: 'web',
+  rendererReady: () => {},
   hardware: async () => detectHardware(),
   storeGet: (key) => localStore().get(key),
   storeSet: (key, value) => localStore().set(key, value),

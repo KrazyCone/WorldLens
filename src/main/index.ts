@@ -5,36 +5,32 @@ import os from 'node:os';
 import path from 'node:path';
 import type { OpenFileOptions, SaveFileOptions } from '../shared/api';
 import type { Dimension, HardwareProfile, UpdateStatus, Waypoint } from '../shared/types';
-import { LiveBridge } from './live';
-import { log, logFile, reportFatal } from './logging';
+import { log, logFile, markLogReady, reportFatal } from './logging';
 import { discoverMinecraft, installCompanionMod, standardSearchPaths } from './minecraft';
-import { loadBlockTextures } from './textures';
 import { LocalStore } from './store';
-import { UpdateService } from './updater';
-import { WorldSession } from './world';
-import { exportXaero, importXaero } from './xaero';
-
-log('main starting', {
-  version: app.getVersion(),
-  electron: process.versions.electron,
-  chrome: process.versions.chrome,
-  node: process.versions.node,
-  platform: process.platform,
-  arch: process.arch,
-  packaged: app.isPackaged,
-  resources: process.resourcesPath,
-  logFile: logFile(),
-});
+import type { LiveBridge } from './live';
+import type { UpdateService } from './updater';
+import type { WorldSession } from './world';
 
 process.on('uncaughtException', (error) => reportFatal('WorldLens hit an unexpected error', error));
 process.on('unhandledRejection', (reason) => log('unhandled rejection', reason));
 app.on('will-finish-launching', () => log('app will-finish-launching'));
 app.once('ready', () => log('app ready'));
 app.on('child-process-gone', (_event, details) => log('child process gone', details));
+// The preload runs on the startup splash too, before the rest of IPC is set up.
+// Answer its synchronous version request immediately or that renderer blocks.
+ipcMain.on('app:info', (event) => {
+  event.returnValue = { version: app.getVersion(), platform: process.platform };
+});
 app.on('activate', () => {
-  if (!app.isReady()) return;
+  if (!app.isReady() || !singleInstanceLocked) return;
   if (!window || window.isDestroyed()) {
-    createWindow();
+    if (startupState === 'failed') {
+      createWindow(false);
+      failWindow?.('WorldLens could not finish starting. See the startup log for the failing step.');
+      return;
+    }
+    createWindow(startupState === 'ready');
     return;
   }
   if (window.isMinimized()) window.restore();
@@ -51,6 +47,7 @@ protocol.registerSchemesAsPrivileged([
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
 let window: BrowserWindow | null = null;
+let singleInstanceLocked = false;
 let store: LocalStore;
 let session: WorldSession | null = null;
 let live: LiveBridge;
@@ -106,12 +103,14 @@ async function closeSession() {
 
 async function openFolder(target: string) {
   await closeSession();
+  const { WorldSession } = await import('./world');
   session = await WorldSession.openFolder(target);
   return session.result();
 }
 
 async function openArchive(target: string) {
   await closeSession();
+  const { WorldSession } = await import('./world');
   session = await WorldSession.openArchive(target);
   return session.result();
 }
@@ -222,8 +221,8 @@ async function openArchiveDialog() {
 }
 
 function registerIpc() {
-  ipcMain.on('app:info', (event) => {
-    event.returnValue = { version: app.getVersion(), platform: process.platform };
+  ipcMain.on('renderer:ready', (event) => {
+    if (window && event.sender === window.webContents) markWindowReady?.();
   });
   ipcMain.handle('app:hardware', () => hardwareProfile());
   ipcMain.handle('store:get', (_event, key: string) => store.get(key) ?? null);
@@ -253,7 +252,17 @@ function registerIpc() {
   });
   ipcMain.handle('minecraft:discover', () => discoverMinecraft());
   ipcMain.handle('minecraft:install-mod', (_event, id: string) => installCompanionMod(id));
-  ipcMain.handle('textures:load', (_event, version?: string) => loadBlockTextures(version));
+  ipcMain.handle('textures:load', async (_event, version?: string) => {
+    // Load the texture reader (and its zip dependency) on demand. It must not
+    // sit on the main-process startup path: a delay here means no window.
+    try {
+      const { loadBlockTextures } = await import('./textures');
+      return await loadBlockTextures(version);
+    } catch (error) {
+      log('texture loading failed', error);
+      throw error;
+    }
+  });
   ipcMain.handle('dialog:save', async (_event, options: SaveFileOptions) => {
     if (!window) return null;
     const result = await dialog.showSaveDialog(window, {
@@ -289,6 +298,7 @@ function registerIpc() {
       if (result.canceled || !result.filePaths[0]) return null;
       selected = result.filePaths[0];
     }
+    const { importXaero } = await import('./xaero');
     return importXaero(selected);
   });
   ipcMain.handle('xaero:export', async (_event, waypoints: Waypoint[], target?: string) => {
@@ -306,6 +316,7 @@ function registerIpc() {
       if (result.canceled || !result.filePaths[0]) return null;
       selected = result.filePaths[0];
     }
+    const { exportXaero } = await import('./xaero');
     return exportXaero(waypoints, selected);
   });
   ipcMain.handle('updates:check', () => updates.check());
@@ -343,34 +354,57 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>\"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[character] ?? character);
 }
 
-/** Replace the page with a readable error instead of leaving an empty window. */
-function showLoadFailure(win: BrowserWindow, summary: string) {
-  const html = `<!doctype html>
-<html><head><meta charset="utf-8"><title>WorldLens could not start</title>
+function pageDocument(title: string, body: string, width: number) {
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
 <style>
   html,body{height:100%;margin:0}
   body{display:flex;align-items:center;justify-content:center;background:#0c0f13;color:#e6edf3;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-  main{max-width:620px;padding:32px}
+  main{max-width:${width}px;padding:32px}
   h1{margin:0 0 10px;font-size:20px}
   p{margin:8px 0;color:#9aa7b4}
   code{display:inline-block;padding:2px 5px;border-radius:4px;background:#1a212a;color:#d7e2ec;word-break:break-all}
   button{margin-top:18px;padding:8px 14px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font:inherit;cursor:pointer}
 </style></head>
-<body><main>
+<body><main>${body}</main></body></html>`;
+}
+
+/** Replace the page with a readable error instead of leaving an empty window. */
+function showLoadFailure(win: BrowserWindow, summary: string) {
+  const body = `
   <h1>WorldLens could not open its interface</h1>
   <p>${escapeHtml(summary)}</p>
   <p>The startup log has the details:</p>
   <p><code>${escapeHtml(logFile())}</code></p>
-  <button onclick="window.close()">Close WorldLens</button>
-</main></body></html>`;
+  <button onclick="window.close()">Close WorldLens</button>`;
+  const html = pageDocument('WorldLens could not start', body, 620);
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((error) => log('failure page could not load', error));
   if (!win.isVisible()) win.show();
 }
 
-function createWindow() {
+let loadPendingInterface: (() => void) | null = null;
+let failWindow: ((summary: string, detail?: unknown) => void) | null = null;
+let markWindowReady: (() => void) | null = null;
+let startupState: 'idle' | 'starting' | 'ready' | 'failed' = 'idle';
+
+function startupSplashUrl() {
+  const body = `
+  <h1>WorldLens</h1>
+  <p>Starting WorldLens…</p>
+  <p>If this window stays here, the startup log has the failing step:</p>
+  <p><code>${escapeHtml(logFile())}</code></p>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(pageDocument('WorldLens', body, 560))}`;
+}
+
+function createWindow(loadInterfaceNow = true) {
   if (window && !window.isDestroyed()) {
     window.show();
     window.focus();
+    if (loadInterfaceNow && loadPendingInterface) {
+      const load = loadPendingInterface;
+      loadPendingInterface = null;
+      load();
+    }
     return;
   }
   const win = new BrowserWindow({
@@ -394,28 +428,41 @@ function createWindow() {
   });
   window = win;
 
-  let settled = false;
+  let ready = false;
+  let failed = false;
   const fail = (summary: string, detail: unknown) => {
     log('window load failure', summary, detail);
-    if (settled || win.isDestroyed()) return;
-    settled = true;
+    // A renderer can crash after the interface mounted. That must still show
+    // the failure page instead of leaving a dead window.
+    if (failed || win.isDestroyed()) return;
+    failed = true;
+    loadPendingInterface = null;
     clearTimeout(watchdog);
     showLoadFailure(win, summary);
   };
   const watchdog = setTimeout(() => {
-    if (settled || win.isDestroyed()) return;
+    if (ready || failed || win.isDestroyed()) return;
     log('window load watchdog fired');
-    settled = true;
+    failed = true;
+    loadPendingInterface = null;
     showLoadFailure(win, 'The interface did not finish loading. This usually points to a renderer or graphics problem.');
-  }, 20000);
+  }, 30000);
+  failWindow = fail;
+  // The page loading is not enough: a renderer exception can leave a blank
+  // window after did-finish-load. The renderer sends this only after React has
+  // mounted, so the watchdog covers that case too.
+  markWindowReady = () => {
+    if (ready || failed || win.isDestroyed()) return;
+    ready = true;
+    clearTimeout(watchdog);
+    log('renderer ready');
+  };
 
   win.once('ready-to-show', () => {
     log('window ready-to-show');
     win.show();
   });
   win.webContents.on('did-finish-load', () => {
-    settled = true;
-    clearTimeout(watchdog);
     log('window did-finish-load', win.webContents.getURL().slice(0, 120));
   });
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -441,22 +488,63 @@ function createWindow() {
     allowedPermissions.has(permission),
   );
 
-  const devUrl = process.env.WORLDLENS_DEV_URL;
-  if (devUrl) void win.loadURL(devUrl).catch((error) => fail('Could not load the development server.', error));
-  else void win.loadURL('app://worldlens/index.html').catch((error) => fail('Could not open the WorldLens interface.', error));
+  const openInterface = () => {
+    const devUrl = process.env.WORLDLENS_DEV_URL;
+    if (devUrl) void win.loadURL(devUrl).catch((error) => fail('Could not load the development server.', error));
+    else void win.loadURL('app://worldlens/index.html').catch((error) => fail('Could not open the WorldLens interface.', error));
+  };
+  if (loadInterfaceNow) openInterface();
+  else {
+    loadPendingInterface = openInterface;
+    // Put something readable on screen before any startup work. A dark empty
+    // window looks like a hang even when the main process is still healthy.
+    void win.loadURL(startupSplashUrl()).catch((error) => log('startup splash could not load', error));
+  }
 
   win.on('closed', () => {
     clearTimeout(watchdog);
+    loadPendingInterface = null;
+    failWindow = null;
+    markWindowReady = null;
     window = null;
   });
 }
 
 async function start() {
+  startupState = 'starting';
   try {
     log('startup', { userData: app.getPath('userData') });
     store = new LocalStore(path.join(app.getPath('userData'), 'data'));
-    await store.load().catch((error) => log('store could not be loaded', error));
 
+    // Show the window before loading state or starting any service. If a
+    // startup step hangs, the window is still there and the watchdog can
+    // explain the failure instead of leaving a bouncing, unresponsive app.
+    log('creating shell window');
+    // Electron is ready now, and these lines are tiny. Flush them before the
+    // native window is created so a stalled window creation still leaves a
+    // log behind; nothing is written before app.whenReady().
+    markLogReady();
+    createWindow(false);
+    log('main starting', {
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      platform: process.platform,
+      arch: process.arch,
+      packaged: app.isPackaged,
+      resources: process.resourcesPath,
+      logFile: logFile(),
+    });
+    log('window created (shell)');
+
+    await store.load().catch((error) => log('store could not be loaded', error));
+    log('store loaded');
+
+    // Keep heavyweight main-process modules (zip reading, WebSocket server,
+    // updater) out of the launch graph. The shell is already on screen before
+    // any of these are evaluated.
+    const [{ UpdateService }, { LiveBridge }] = await Promise.all([import('./updater'), import('./live')]);
     updates = new UpdateService((status: UpdateStatus) => send('updates:status', status));
     live = new LiveBridge({
       dataDir: path.join(app.getPath('userData'), 'data'),
@@ -485,8 +573,10 @@ async function start() {
 
     registerIpc();
     buildMenu();
-    createWindow();
-    log('window created');
+    startupState = 'ready';
+    loadPendingInterface?.();
+    loadPendingInterface = null;
+    log('interface loading');
 
     // Starting the bridge must never delay or block the window.
     void live
@@ -494,18 +584,24 @@ async function start() {
       .then((status) => log('live bridge started', status))
       .catch((error) => log('live bridge could not start', error));
   } catch (error) {
+    startupState = 'failed';
+    loadPendingInterface = null;
+    markLogReady();
+    log('startup failed', error);
     reportFatal('WorldLens could not finish starting', error);
     if (!window) {
       try {
-        createWindow();
+        createWindow(false);
       } catch (windowError) {
         log('window fallback failed', windowError);
       }
     }
+    if (window && !window.isDestroyed()) {
+      if (failWindow) failWindow('WorldLens could not finish starting. See the startup log for the failing step.');
+      else showLoadFailure(window, 'WorldLens could not finish starting. See the startup log for the failing step.');
+    }
   }
 }
-
-app.whenReady().then(() => void start());
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -517,14 +613,35 @@ app.on('before-quit', () => {
 });
 
 const lock = app.requestSingleInstanceLock();
+singleInstanceLocked = lock;
 log('single instance lock', lock);
 if (!lock) {
-  app.quit();
+  // Do not exit silently: a hung first instance otherwise looks like a launch
+  // that produced no window at all.
+  log('another instance is already running');
+  app
+    .whenReady()
+    .then(() => {
+      dialog.showErrorBox(
+        'WorldLens is already running',
+        'A WorldLens process is already open. If you cannot see its window, quit it from Activity Monitor (or Task Manager) and open WorldLens again.',
+      );
+      app.quit();
+    })
+    .catch(() => app.quit());
 } else {
+  app.whenReady().then(() => void start());
   app.on('second-instance', () => {
     log('second instance requested');
     if (!window || window.isDestroyed()) {
-      if (app.isReady()) createWindow();
+      if (app.isReady()) {
+        if (startupState === 'failed') {
+          createWindow(false);
+          failWindow?.('WorldLens could not finish starting. See the startup log for the failing step.');
+        } else {
+          createWindow(startupState === 'ready');
+        }
+      }
       return;
     }
     if (window.isMinimized()) window.restore();

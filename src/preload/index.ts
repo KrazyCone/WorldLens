@@ -19,6 +19,7 @@ function subscribe<T>(channel: string, callback: (payload: T) => void) {
 const api: WorldLensApi = {
   version: info.version,
   platform: info.platform,
+  rendererReady: () => ipcRenderer.send('renderer:ready'),
   hardware: () => ipcRenderer.invoke('app:hardware'),
   storeGet: (key) => ipcRenderer.invoke('store:get', key),
   storeSet: (key, value) => ipcRenderer.invoke('store:set', key, value),

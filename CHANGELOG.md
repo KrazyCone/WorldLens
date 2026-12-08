@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Changed startup so the window is created and shows a “Starting WorldLens…” page immediately after Electron is ready, before settings, the updater, companion bridge, protocol or texture reader load. This targets the macOS arm64 launch that bounced with no window: if a later step stalls, the watchdog shows an error page naming the startup log instead of leaving a blank, unresponsive app.
+- Kept the zip reader, WebSocket bridge, updater and world reader out of the main-process launch graph; they are imported only when needed. The Minecraft texture module is loaded only when the 3D viewer first asks for textures.
+- Added startup-phase logging (shell window, settings, services, interface) and a regression test covering the window-before-settings order, lazy texture loading and the startup-error page.
+
 ## 0.1.2
 
 - The 3D viewer now locks the mouse for proper first-person look: click the view or right-click to capture it, move the mouse to look, and press Esc to release it. The old drag-to-look fallback still works if a platform refuses the lock.

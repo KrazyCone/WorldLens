@@ -39,6 +39,7 @@ export interface BlockTexturePayload {
 export interface WorldLensApi {
   version: string;
   platform: string;
+  rendererReady(): void;
   hardware(): Promise<HardwareProfile>;
   storeGet(key: string): Promise<unknown>;
   storeSet(key: string, value: unknown): Promise<void>;

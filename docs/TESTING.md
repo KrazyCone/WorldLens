@@ -4,7 +4,7 @@
 
 ```bash
 npm run typecheck   # renderer, main, preload
-npm test            # vitest, 51 tests
+npm test            # vitest, 56 tests
 npm run build       # renderer bundle + main process
 ```
 

@@ -78,6 +78,13 @@ export function App() {
     void hydrate();
   }, [hydrate]);
 
+  // Tell the main process the interface actually mounted. The startup
+  // watchdog stops on this, not merely when the HTML finishes loading.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => api.rendererReady());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
   useEffect(() => {
     if (!desktop) return;
     void api.pushLiveWaypoints(waypoints).catch(() => {});
