@@ -25,13 +25,17 @@ Keyboard: arrow keys pan, `+`/`-` zoom, `B` creates a waypoint at the cursor, `C
 
 ## 3D viewer
 
-The viewer loads 16×16 chunks around the camera and builds geometry from the actual solid/air volume for the version. Water is drawn to sea level, caves appear where the density leaves air, and the surface colour follows the biome.
+The viewer loads 16×16 chunks around the camera and builds a voxel mesh from the actual solid/air volume for the version. Water is a real volume to sea level, caves appear where the density leaves air, and the surface colour follows the biome. Seed worlds also get trees for the biome, plus amethyst geodes and mineshafts at their predicted positions. Imported saves render the saved blocks rather than synthesizing features, though every block is drawn as a full cube and blocks outside WorldLens's catalogue become stone.
+
+Block textures are read from the Minecraft Java Edition installation on this computer. Nothing from Mojang is bundled with WorldLens. The HUD shows which installation was used; if none is found it says **Built-in textures** and uses generated approximations.
+
+Seed-world trees and underground features are representative rather than exact copies of Minecraft's own generation: their positions come from the seed, but the exact block layout is reconstructed. Imported saves show saved blocks, but not their exact shapes (stairs and slabs are cubes, and unsupported blocks become stone). The structure detail panel also says this for geodes and mineshafts.
 
 Controls:
 
 | Action | Input |
 | --- | --- |
-| Look | Hold right mouse and move, or click to capture the pointer |
+| Look | Click the view or right-click to lock the mouse, then move the mouse; `Esc` releases it |
 | Move | W A S D |
 | Up / down | Space / Shift |
 | Pan | Middle mouse drag |
@@ -40,7 +44,7 @@ Controls:
 | Reset to spawn | `R` |
 | Focus block | `F` on the block under the cursor |
 
-The HUD shows loaded chunks, triangles and frames per second. The performance preset in Settings controls render distance and how many chunks are built per frame.
+The HUD shows loaded chunks, triangles, frames per second, the texture source, and toggles for cave surfaces and trees. The performance preset in Settings controls render distance and how many chunks are built per frame. Geode and mineshaft markers include a depth stake down to the predicted Y so they can be found while flying.
 
 ## X-ray and ores
 

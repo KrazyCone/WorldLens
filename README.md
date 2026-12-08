@@ -9,7 +9,8 @@ It is built around real world generation rather than a lookalike. Biomes, struct
 - **Seed worlds** for Java Edition 1.7 through 1.21.11 and the newer 26.x releases. Biomes, spawn, slime chunks, structures, strongholds, mineshafts and ore candidates are generated from the seed and the selected version.
 - **World import** from a folder, a ZIP backup, or a modpack archive. WorldLens reads `level.dat` and Anvil region files, including the 1.18+ section format, and shows the real surface, blocks and biomes from the save.
 - **2D map** with biome and shaded-terrain styles, layer toggles, structure markers, slime chunks, chunk grid, waypoints, coordinates and a click inspector. Overworld, Nether and End are supported.
-- **3D viewer** that builds chunk meshes from the game's density volume at block resolution, with mountains, water, caves, biome surface colours, free-fly and orbit cameras, level-of-detail loading and culling.
+- **3D viewer** that builds a real voxel mesh from the game's solid/air volume at block resolution: mountains, water volumes, caves, overhangs, trees, amethyst geodes and mineshafts, biome-tinted block textures, pointer-lock mouse look, and free-fly and orbit cameras with chunk streaming.
+- **Real block textures** loaded at runtime from the user's own Minecraft Java Edition installation (`assets/indexes` and `assets/objects`, with the version JAR as a fallback). No Mojang textures are bundled or redistributed; when no installation is found, WorldLens draws built-in approximations and labels them in the HUD.
 - **X-ray and ore finder** with Y and distance filters. Seed results are marked predicted; imported results are marked verified because they come from real blocks.
 - **Structures** search with filters, a minimap, expected loot tables, and one-click waypoints or map/viewer jumps.
 - **Waypoints** with names, colours, icons, descriptions and visibility. Xaero's Minimap waypoint files can be imported and exported.
@@ -68,6 +69,7 @@ These are known gaps, not hidden behaviour:
 - **Bedrock Edition** world generation and world import are not implemented. Bedrock folders are detected and reported instead of being opened incorrectly.
 - **Modded world generation** is not implementable without running the mods' own generators. Imported modded saves show unknown blocks by their registry names; seed generation only covers vanilla generation.
 - **Ore positions from a seed are predictions** from Minecraft's ore placement code, not a scan of a save. The UI labels them as predicted.
+- **Seed-world trees and underground features are representative.** Tree positions and species come from the seed and biome, and geode/mineshaft positions come from cubiomes, but WorldLens does not have a block-for-block copy of Minecraft's feature generators: tree shapes are reconstructed from each species, geode depth and shell layout are inferred deterministically, and mineshaft corridors are a timbered approximation of the start position. Imported saves use their saved blocks instead of synthesizing features, although block shapes are simplified to full cubes and blocks outside the catalogue fall back to stone.
 - **The 2D map's height shading** is sampled at 1:4 scale. The 3D viewer uses the full density volume, so the two can differ slightly at cliff edges.
 - **The companion mod** source and build files are included, but this repository has not produced a published mod JAR. Build instructions and the wire protocol are in [`mod/README.md`](mod/README.md). No CurseForge page exists yet.
 - **Multiplayer tracking** is client-side only. Other players appear only when the companion mod reports them, and only information the Minecraft client can see is sent.
@@ -114,11 +116,13 @@ Installers are written to `release/`. The updater reads GitHub Releases, so pack
 
 ## Tests
 
-`npm test` runs 37 tests with no network or game client:
+`npm test` runs 51 tests with no network or game client:
 
 - known seed-262 vectors from the generator, including the mushroom-fields biome at the origin, the village at 192,208, spawn, strongholds and block terrain
 - a synthetic Anvil save (level.dat plus region file) covering surface blocks, biomes, volumes, structure starts and missing chunks
-- the 3D mesher and print exporters, including manifold checks, STL/3MF/OBJ/GLB output and model splitting
+- the 3D mesher and print exporters, including water volumes, upright side textures, trees, geodes, mineshafts, manifold checks, STL/3MF/OBJ/GLB output and model splitting
+- block-name mapping from modern and legacy saves
+- the texture loader against a synthetic Minecraft assets folder
 - Xaero export/import round-trips
 - engine terrain meshing in the viewer
 

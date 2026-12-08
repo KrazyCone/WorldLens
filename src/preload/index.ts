@@ -33,6 +33,7 @@ const api: WorldLensApi = {
   chunkVolume: (cx, cz, dimension: Dimension) => ipcRenderer.invoke('world:chunk-volume', cx, cz, dimension),
   discoverMinecraft: () => ipcRenderer.invoke('minecraft:discover'),
   installCompanionMod: (id) => ipcRenderer.invoke('minecraft:install-mod', id),
+  loadBlockTextures: (version?: string) => ipcRenderer.invoke('textures:load', version),
   chooseSaveFile: (options: SaveFileOptions) => ipcRenderer.invoke('dialog:save', options),
   chooseOpenFile: (options: OpenFileOptions) => ipcRenderer.invoke('dialog:open', options),
   readTextFile: (path) => ipcRenderer.invoke('fs:read-text', path),

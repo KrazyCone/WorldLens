@@ -26,6 +26,106 @@
   cursor: grabbing;
 }
 
+.viewer-look-hint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(9px);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.viewer-look-hint:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+}
+
+.viewer-look-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.viewer-look-mouse {
+  position: relative;
+  width: 20px;
+  height: 28px;
+  border: 1.5px solid currentColor;
+  border-radius: 10px;
+  opacity: 0.8;
+  flex: 0 0 auto;
+}
+
+.viewer-look-mouse::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.viewer-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  z-index: 15;
+  pointer-events: none;
+  background:
+    linear-gradient(currentColor, currentColor) center / 2px 18px no-repeat,
+    linear-gradient(currentColor, currentColor) center / 18px 2px no-repeat;
+  color: rgba(255, 255, 255, 0.82);
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.65));
+}
+
+.viewer-look-state {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 14;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  pointer-events: none;
+  backdrop-filter: blur(7px);
+}
+
+.viewer-look-state kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text);
+}
+
 .viewer-hud {
   position: absolute;
   z-index: 12;

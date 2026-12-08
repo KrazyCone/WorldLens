@@ -24,6 +24,18 @@ export interface OpenFileOptions {
   filters: { name: string; extensions: string[] }[];
 }
 
+/** A vanilla block texture, base64 encoded so it can cross the IPC bridge. */
+export interface BlockTexture {
+  name: string;
+  data: string;
+}
+
+export interface BlockTexturePayload {
+  /** Human readable source, or null when no Minecraft installation was found. */
+  source: string | null;
+  textures: BlockTexture[];
+}
+
 export interface WorldLensApi {
   version: string;
   platform: string;
@@ -41,6 +53,7 @@ export interface WorldLensApi {
   chunkVolume(cx: number, cz: number, dimension: Dimension): Promise<ImportedChunkVolume | null>;
   discoverMinecraft(): Promise<MinecraftInstallation[]>;
   installCompanionMod(id: string): Promise<ModInstallResult>;
+  loadBlockTextures(version?: string): Promise<BlockTexturePayload>;
   chooseSaveFile(options: SaveFileOptions): Promise<string | null>;
   chooseOpenFile(options: OpenFileOptions): Promise<string | null>;
   readTextFile(path: string): Promise<string>;

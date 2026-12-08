@@ -1,7 +1,18 @@
 import type { ChunkTerrain } from '../../engine/client';
-import type { Dimension } from '../../../shared/types';
-import type { Rgb } from '../../world/blocks';
-import { SEA_LEVEL, grassTint, shade, surfaceColor, surfaceKindForBiome, type SurfaceKind } from '../../world/materials';
+import type { Dimension, StructureMarker } from '../../../shared/types';
+import { normalizeBlockName, type Rgb } from '../../world/blocks';
+import { SEA_LEVEL, surfaceKindForBiome, type SurfaceKind } from '../../world/materials';
+import {
+  BLOCK,
+  blockColorForId,
+  blockDef,
+  blockIdForName,
+  FACE_SHADE,
+  isWaterBlock,
+  tintForBlock,
+} from './blocks';
+import { emitTree, geodeAt, mineshaftAt, seedToNumber, treeForColumn } from './features';
+import type { TextureUv, ViewerAtlas } from './textures';
 
 export const WATER_SURFACE_Y = SEA_LEVEL;
 
@@ -9,6 +20,7 @@ export interface GeometryData {
   positions: Float32Array;
   normals: Float32Array;
   colors: Float32Array;
+  uvs: Float32Array;
   triangles: number;
 }
 
@@ -27,114 +39,66 @@ export interface ChunkGeometry {
   surfaceAverage: number;
 }
 
-interface Span {
-  start: number;
-  end: number;
+export interface BuildOptions {
+  caves?: boolean;
+  /** Seed string used for trees, geodes and mineshafts in generated worlds. */
+  seed?: string;
+  atlas?: ViewerAtlas | null;
+  trees?: boolean;
+  geodes?: StructureMarker[];
+  mineshafts?: StructureMarker[];
 }
 
-const DIRT: Rgb = [134, 96, 67];
-const STONE: Rgb = [125, 125, 125];
-const DEEPSLATE: Rgb = [80, 80, 85];
-const BEDROCK: Rgb = [52, 52, 54];
-const WATER: Rgb = [52, 96, 190];
+type Dir = 'top' | 'bottom' | 'east' | 'west' | 'south' | 'north';
 
-const DIMENSION_DEFAULT: Record<Dimension, SurfaceKind> = {
-  overworld: 'grass',
-  nether: 'nether',
-  end: 'end',
-};
-
-function isWaterBiome(name: string): boolean {
-  const biome = name.toLowerCase();
-  if (biome.includes('beach') || biome.includes('shore')) return false;
-  return biome.includes('ocean') || biome.includes('river') || biome.includes('deep');
-}
-
-function columnSpans(chunk: ChunkTerrain, localX: number, localZ: number): Span[] {
-  const height = chunk.height;
-  const base = (localX * 16 + localZ) * height;
-  const spans: Span[] = [];
-  let y = height - 1;
-  while (y >= 0) {
-    while (y >= 0 && chunk.solid[base + y] === 0) y--;
-    if (y < 0) break;
-    const end = y;
-    while (y >= 0 && chunk.solid[base + y] !== 0) y--;
-    spans.push({ start: chunk.minY + y + 1, end: chunk.minY + end });
-  }
-  return spans;
-}
-
-function isSolidWorld(chunk: ChunkTerrain | undefined, localX: number, localZ: number, worldY: number): boolean {
-  if (!chunk) return false;
-  const index = worldY - chunk.minY;
-  if (index < 0 || index >= chunk.height) return false;
-  return chunk.solid[(localX * 16 + localZ) * chunk.height + index] !== 0;
-}
-
-function sideMaterial(kind: SurfaceKind, y: number, surfaceY: number): Rgb {
-  if (y >= surfaceY - 4) {
-    switch (kind) {
-      case 'sand':
-        return [205, 192, 148];
-      case 'red_sand':
-        return [175, 94, 32];
-      case 'snow':
-        return [222, 232, 236];
-      case 'stone':
-        return [118, 118, 120];
-      case 'nether':
-        return [92, 38, 38];
-      case 'end':
-        return [212, 214, 152];
-      case 'mycelium':
-        return [104, 92, 97];
-      case 'moss':
-        return [78, 102, 50];
-      default:
-        return DIRT;
-    }
-  }
-  if (kind === 'nether') return [86, 34, 34];
-  if (kind === 'end') return [200, 202, 146];
-  return y < -16 ? DEEPSLATE : STONE;
-}
-
-function srgbToLinear(value: number): number {
-  const channel = value / 255;
-  return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
-}
+const DIRECTIONS: Dir[] = ['top', 'bottom', 'east', 'west', 'south', 'north'];
+const OPAQUE = 1;
+const WATER = 2;
+const AIR = 0;
 
 class GeometryBuilder {
   private positions: number[] = [];
   private normals: number[] = [];
   private colors: number[] = [];
+  private uvs: number[] = [];
   private count = 0;
 
   quad(
-    a: [number, number, number],
-    b: [number, number, number],
-    c: [number, number, number],
-    d: [number, number, number],
+    vertices: [number, number, number][],
     normal: [number, number, number],
-    color: Rgb,
-    shadeFactor: number,
+    color: [number, number, number],
+    uv: TextureUv | null,
+    flipU = false,
   ) {
-    // Vertex colours go to the shader in linear space; the palette is sRGB.
-    const r = srgbToLinear(color[0]) * shadeFactor;
-    const g = srgbToLinear(color[1]) * shadeFactor;
-    const bl = srgbToLinear(color[2]) * shadeFactor;
-    const push = (point: [number, number, number]) => {
+    const [a, b, c, d] = vertices;
+    const u0 = uv ? (flipU ? uv.u1 : uv.u0) : 0;
+    const u1 = uv ? (flipU ? uv.u0 : uv.u1) : 0;
+    const uvOrder = uv
+      ? [
+          [u0, uv.v0],
+          [u1, uv.v0],
+          [u1, uv.v1],
+          [u0, uv.v1],
+        ]
+      : [
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+        ];
+    const push = (point: [number, number, number], uvPoint: number[]) => {
       this.positions.push(point[0], point[1], point[2]);
       this.normals.push(normal[0], normal[1], normal[2]);
-      this.colors.push(r, g, bl);
+      this.colors.push(color[0], color[1], color[2]);
+      this.uvs.push(uvPoint[0], uvPoint[1]);
     };
-    push(a);
-    push(c);
-    push(b);
-    push(a);
-    push(d);
-    push(c);
+    // Counter-clockwise winding gives the same orientation as the normal.
+    push(a, uvOrder[0]);
+    push(c, uvOrder[2]);
+    push(b, uvOrder[1]);
+    push(a, uvOrder[0]);
+    push(d, uvOrder[3]);
+    push(c, uvOrder[2]);
     this.count += 2;
   }
 
@@ -144,175 +108,437 @@ class GeometryBuilder {
       positions: new Float32Array(this.positions),
       normals: new Float32Array(this.normals),
       colors: new Float32Array(this.colors),
+      uvs: new Float32Array(this.uvs),
       triangles: this.count,
     };
   }
 }
 
+function srgbToLinear(value: number): number {
+  const channel = value / 255;
+  return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+}
+
+function toLinear(rgb: Rgb): [number, number, number] {
+  return [srgbToLinear(rgb[0]), srgbToLinear(rgb[1]), srgbToLinear(rgb[2])];
+}
+
+function faceColor(
+  id: number,
+  face: 'top' | 'side' | 'bottom',
+  shade: number,
+  atlas: ViewerAtlas | null | undefined,
+  biomeName: string,
+): [number, number, number] {
+  if (!atlas) {
+    const [r, g, b] = toLinear(blockColorForId(id));
+    return [r * shade, g * shade, b * shade];
+  }
+  const tint = tintForBlock(id, face, biomeName);
+  const [r, g, b] = toLinear(tint ?? [255, 255, 255]);
+  return [r * shade, g * shade, b * shade];
+}
+
+function faceVertices(x: number, y: number, z: number, dir: Dir): [number, number, number][] {
+  switch (dir) {
+    case 'top':
+      return [
+        [x, y + 1, z],
+        [x + 1, y + 1, z],
+        [x + 1, y + 1, z + 1],
+        [x, y + 1, z + 1],
+      ];
+    case 'bottom':
+      return [
+        [x, y, z],
+        [x, y, z + 1],
+        [x + 1, y, z + 1],
+        [x + 1, y, z],
+      ];
+    case 'east':
+      return [
+        [x + 1, y, z],
+        [x + 1, y, z + 1],
+        [x + 1, y + 1, z + 1],
+        [x + 1, y + 1, z],
+      ];
+    case 'west':
+      // Corners are ordered bottom-left, bottom-right, top-right, top-left
+      // from the outside so the texture reads upright on every face.
+      return [
+        [x, y, z + 1],
+        [x, y, z],
+        [x, y + 1, z],
+        [x, y + 1, z + 1],
+      ];
+    case 'south':
+      return [
+        [x + 1, y, z + 1],
+        [x, y, z + 1],
+        [x, y + 1, z + 1],
+        [x + 1, y + 1, z + 1],
+      ];
+    case 'north':
+      return [
+        [x, y, z],
+        [x + 1, y, z],
+        [x + 1, y + 1, z],
+        [x, y + 1, z],
+      ];
+  }
+}
+
+const FACE_NORMAL: Record<Dir, [number, number, number]> = {
+  top: [0, 1, 0],
+  bottom: [0, -1, 0],
+  east: [1, 0, 0],
+  west: [-1, 0, 0],
+  south: [0, 0, 1],
+  north: [0, 0, -1],
+};
+
+function faceTexture(id: number, dir: Dir): string {
+  const def = blockDef(id);
+  if (dir === 'top') return def.textures.top;
+  if (dir === 'bottom') return def.textures.bottom;
+  return def.textures.side;
+}
+
+function shadeFor(dir: Dir): number {
+  if (dir === 'top') return FACE_SHADE.top;
+  if (dir === 'bottom') return FACE_SHADE.bottom;
+  return FACE_SHADE[dir];
+}
+
+function surfaceBlock(kind: SurfaceKind, biomeName: string): number {
+  const biome = biomeName.toLowerCase();
+  switch (kind) {
+    case 'sand':
+      return BLOCK.SAND;
+    case 'red_sand':
+      return BLOCK.RED_SAND;
+    case 'snow':
+      return BLOCK.SNOW_BLOCK;
+    case 'stone':
+      return BLOCK.STONE;
+    case 'mycelium':
+      return BLOCK.MYCELIUM;
+    case 'mud':
+      return BLOCK.MUD;
+    case 'gravel':
+      return BLOCK.GRAVEL;
+    case 'moss':
+      return BLOCK.MOSS;
+    case 'nether':
+      return BLOCK.NETHERRACK;
+    case 'end':
+      return BLOCK.END_STONE;
+    case 'water':
+      return BLOCK.GRAVEL;
+    default:
+      if (biome.includes('snowy') || biome.includes('frozen')) return BLOCK.SNOW_BLOCK;
+      if (biome.includes('mangrove')) return BLOCK.MOSS;
+      return BLOCK.GRASS;
+  }
+}
+
+function subSurfaceBlock(kind: SurfaceKind): number {
+  switch (kind) {
+    case 'sand':
+      return BLOCK.SANDSTONE;
+    case 'red_sand':
+      return BLOCK.RED_SANDSTONE;
+    case 'snow':
+    case 'mycelium':
+    case 'moss':
+    case 'grass':
+      return BLOCK.DIRT;
+    case 'mud':
+      return BLOCK.MUD;
+    case 'gravel':
+      return BLOCK.GRAVEL;
+    case 'nether':
+      return BLOCK.NETHERRACK;
+    case 'end':
+      return BLOCK.END_STONE;
+    default:
+      return BLOCK.STONE;
+  }
+}
+
+function seedMaterial(
+  y: number,
+  surfaceY: number,
+  kind: SurfaceKind,
+  biomeName: string,
+  minY: number,
+  dimension: Dimension,
+): number {
+  if (y <= minY + 1) return BLOCK.BEDROCK;
+  if (dimension === 'nether') return BLOCK.NETHERRACK;
+  if (dimension === 'end') return BLOCK.END_STONE;
+  const depth = surfaceY - 1 - y;
+  if (depth === 0) return surfaceBlock(kind, biomeName);
+  if (depth <= 3) return subSurfaceBlock(kind);
+  return y < -16 ? BLOCK.DEEPSLATE : BLOCK.STONE;
+}
+
+function chunkAt(
+  chunk: ChunkTerrain,
+  neighbors: NeighborChunks,
+  cx: number,
+  cz: number,
+): ChunkTerrain | undefined {
+  if (cx === chunk.cx && cz === chunk.cz) return chunk;
+  if (cx === chunk.cx - 1 && cz === chunk.cz) return neighbors.negX;
+  if (cx === chunk.cx + 1 && cz === chunk.cz) return neighbors.posX;
+  if (cx === chunk.cx && cz === chunk.cz - 1) return neighbors.negZ;
+  if (cx === chunk.cx && cz === chunk.cz + 1) return neighbors.posZ;
+  return undefined;
+}
+
 /**
- * Builds a chunk mesh from the block-level solid mask. Every solid span gets a
- * top face (so cave floors are visible from inside), and vertical faces are
- * emitted wherever a neighbour column has air at that height.
+ * Builds a real voxel mesh for one chunk. Faces are emitted only where they
+ * meet air (or water), so the result shows caves, overhangs, trees, water
+ * volumes and underground features instead of a flat height field.
  */
 export function buildChunkGeometry(
   chunk: ChunkTerrain,
   neighbors: NeighborChunks,
   biomeNames: string[],
   dimension: Dimension,
-  options: { caves: boolean } = { caves: true },
+  options: BuildOptions = {},
 ): ChunkGeometry {
-  const solids = new GeometryBuilder();
-  const water = new GeometryBuilder();
-  const maxSpans = options.caves ? 4 : 1;
-  let surfaceSum = 0;
-  let surfaceSamples = 0;
+  const minY = chunk.minY;
+  const height = chunk.height;
+  const caves = options.caves !== false;
+  const atlas = options.atlas ?? null;
+  const voxels = new Uint8Array(16 * 16 * height);
+  const originX = chunk.cx * 16;
+  const originZ = chunk.cz * 16;
+  const imported = Boolean(chunk.palette?.length && chunk.indices?.length);
 
-  const neighborFor = (x: number, z: number): ChunkTerrain | undefined => {
-    if (x < 0) return neighbors.negX;
-    if (x > 15) return neighbors.posX;
-    if (z < 0) return neighbors.negZ;
-    if (z > 15) return neighbors.posZ;
+  const paletteIds = new Uint8Array(imported ? chunk.palette!.length : 0);
+  if (imported) {
+    chunk.palette!.forEach((name, index) => {
+      paletteIds[index] = blockIdForName(name);
+    });
+  }
+
+  const surfaceAt = (column: number) => {
+    const value = chunk.surface[column] ?? minY;
+    return Math.max(minY, Math.min(minY + height, value));
+  };
+
+  const biomeAt = (column: number) => biomeNames[chunk.biomes[column]] ?? '';
+  const columnTop = new Int32Array(256);
+
+  // ---- Base terrain -------------------------------------------------
+  if (imported) {
+    for (let x = 0; x < 16; x++) {
+      for (let z = 0; z < 16; z++) {
+        const column = x * 16 + z;
+        const base = column * height;
+        for (let y = 0; y < height; y++) {
+          const paletteIndex = chunk.indices![base + y];
+          const id = paletteIds[paletteIndex] ?? 0;
+          voxels[base + y] = id;
+          if (id !== 0) columnTop[column] = minY + y + 1;
+        }
+      }
+    }
+  } else {
+    for (let x = 0; x < 16; x++) {
+      for (let z = 0; z < 16; z++) {
+        const column = x * 16 + z;
+        const surfaceY = surfaceAt(column);
+        const kind = surfaceKindForBiome(biomeAt(column), surfaceY);
+        const biomeName = biomeAt(column);
+        const base = column * height;
+        const top =
+          dimension === 'overworld'
+            ? Math.max(surfaceY, SEA_LEVEL)
+            : dimension === 'nether'
+              ? Math.max(surfaceY, 32)
+              : surfaceY;
+        for (let y = minY; y < Math.min(minY + height, top); y++) {
+          const index = y - minY;
+          const solid = chunk.solid[base + index] !== 0 || (!caves && y < surfaceY);
+          if (solid) {
+            voxels[base + index] = seedMaterial(y, surfaceY, kind, biomeName, minY, dimension);
+          } else if (dimension === 'overworld' && y >= surfaceY && y < SEA_LEVEL) {
+            voxels[base + index] = BLOCK.WATER;
+          } else if (dimension === 'nether' && y >= surfaceY && y < 32) {
+            voxels[base + index] = BLOCK.LAVA;
+          }
+        }
+        columnTop[column] = Math.min(minY + height, top);
+      }
+    }
+  }
+
+  const setVoxel = (wx: number, wy: number, wz: number, id: number, replace: boolean) => {
+    const lx = wx - originX;
+    const lz = wz - originZ;
+    if (lx < 0 || lx > 15 || lz < 0 || lz > 15) return;
+    const index = wy - minY;
+    if (index < 0 || index >= height) return;
+    const offset = (lx * 16 + lz) * height + index;
+    if (!replace && voxels[offset] !== 0) return;
+    voxels[offset] = id;
+    if (id !== 0) columnTop[lx * 16 + lz] = Math.max(columnTop[lx * 16 + lz], wy + 1);
+  };
+
+  const columnInfo = (wx: number, wz: number): { surface: number; biome: string; kind: SurfaceKind } | null => {
+    const cx = Math.floor(wx / 16);
+    const cz = Math.floor(wz / 16);
+    const target = chunkAt(chunk, neighbors, cx, cz);
+    if (!target) return null;
+    const lx = ((wx % 16) + 16) % 16;
+    const lz = ((wz % 16) + 16) % 16;
+    const column = lx * 16 + lz;
+    const surface = target.surface[column] ?? target.minY;
+    const biome = biomeNames[target.biomes[column]] ?? '';
+    return { surface, biome, kind: surfaceKindForBiome(biome, surface) };
+  };
+
+  // ---- Trees --------------------------------------------------------
+  if (!imported && dimension === 'overworld' && options.trees !== false) {
+    const seedNumber = seedToNumber(options.seed);
+    for (let wx = originX - 2; wx < originX + 18; wx++) {
+      for (let wz = originZ - 2; wz < originZ + 18; wz++) {
+        const info = columnInfo(wx, wz);
+        if (!info || info.surface < SEA_LEVEL) continue;
+        if (info.kind !== 'grass' && info.kind !== 'moss' && info.kind !== 'snow') continue;
+        const placement = treeForColumn(seedNumber, wx, wz, info.biome);
+        if (!placement) continue;
+        emitTree(placement, wx, info.surface, wz, options.seed, setVoxel);
+      }
+    }
+  }
+
+  const centreX = originX + 8;
+  const centreZ = originZ + 8;
+
+  // ---- Amethyst geodes ---------------------------------------------
+  if (!imported && dimension === 'overworld' && options.geodes?.length) {
+    for (const geode of options.geodes) {
+      if (geode.key !== 'geode') continue;
+      if (Math.abs(geode.x - centreX) > 20 || Math.abs(geode.z - centreZ) > 20) continue;
+      geodeAt(geode, options.seed, setVoxel);
+    }
+  }
+
+  // ---- Mineshafts ----------------------------------------------------
+  if (!imported && dimension === 'overworld' && options.mineshafts?.length) {
+    for (const shaft of options.mineshafts) {
+      if (shaft.key !== 'mineshaft') continue;
+      if (Math.abs(shaft.x - centreX) > 72 || Math.abs(shaft.z - centreZ) > 72) continue;
+      mineshaftAt(shaft, options.seed, setVoxel);
+    }
+  }
+
+  // ---- Opaque/water classification around the chunk -----------------
+  const neighbourChunk = (lx: number, lz: number): ChunkTerrain | undefined => {
+    if (lx < 0) return neighbors.negX;
+    if (lx > 15) return neighbors.posX;
+    if (lz < 0) return neighbors.negZ;
+    if (lz > 15) return neighbors.posZ;
     return chunk;
   };
 
-  const solidAt = (x: number, z: number, worldY: number) => {
-    const target = neighborFor(x, z);
-    // An unloaded neighbour is treated as solid so the edge of the loaded area
-    // does not grow a wall of quads. The chunk is rebuilt when it arrives.
-    if (!target) return true;
-    const lx = ((x % 16) + 16) % 16;
-    const lz = ((z % 16) + 16) % 16;
-    return isSolidWorld(target, lx, lz, worldY);
+  const occupancyAt = (wx: number, wy: number, wz: number): number => {
+    const lx = wx - originX;
+    const lz = wz - originZ;
+    if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) {
+      const index = wy - minY;
+      if (index < 0 || index >= height) return OPAQUE;
+      const id = voxels[(lx * 16 + lz) * height + index];
+      if (id === 0) return AIR;
+      return isWaterBlock(id) ? WATER : OPAQUE;
+    }
+
+    const target = neighbourChunk(lx, lz);
+    if (!target) return OPAQUE;
+    const tlx = ((lx % 16) + 16) % 16;
+    const tlz = ((lz % 16) + 16) % 16;
+    const column = tlx * 16 + tlz;
+    const index = wy - target.minY;
+    if (index < 0) return OPAQUE;
+    if (index >= target.height) return AIR;
+
+    if (target.indices?.length && target.palette?.length) {
+      const paletteIndex = target.indices[column * target.height + index] ?? 0;
+      const name = normalizeBlockName(target.palette[paletteIndex] ?? '');
+      if (!name || name === 'air' || name === 'cave_air' || name === 'void_air') return AIR;
+      return name.includes('water') ? WATER : OPAQUE;
+    }
+
+    const surface = target.surface[column] ?? target.minY;
+    const solid = target.solid[column * target.height + index] !== 0 || (!caves && wy < surface);
+    if (solid) return OPAQUE;
+    if (dimension === 'overworld' && wy >= surface && wy < SEA_LEVEL) return WATER;
+    return AIR;
+  };
+
+  // ---- Mesh ----------------------------------------------------------
+  const solids = new GeometryBuilder();
+  const liquids = new GeometryBuilder();
+  const uvCache = new Map<string, TextureUv | null>();
+
+  const uvFor = (name: string): TextureUv | null => {
+    if (!atlas) return null;
+    if (uvCache.has(name)) return uvCache.get(name) ?? null;
+    const uv = atlas.uv(name) ?? atlas.uv('stone');
+    uvCache.set(name, uv);
+    return uv;
   };
 
   for (let x = 0; x < 16; x++) {
     for (let z = 0; z < 16; z++) {
       const column = x * 16 + z;
-      const surfaceY = chunk.surface[column];
-      const biomeId = chunk.biomes[column];
-      const biomeName = biomeNames[biomeId] ?? '';
-      const kind = biomeName ? surfaceKindForBiome(biomeName, surfaceY) : DIMENSION_DEFAULT[dimension];
-      let topColor = surfaceColor(kind);
-      if (kind === 'grass') topColor = grassTint(biomeName || 'plains');
-      if (dimension === 'nether') topColor = surfaceColor('nether');
-      if (dimension === 'end') topColor = surfaceColor('end');
-      surfaceSum += surfaceY;
-      surfaceSamples++;
+      const biomeName = biomeAt(column);
+      const limit = Math.min(minY + height, Math.max(columnTop[column], minY));
+      for (let wy = minY; wy < limit; wy++) {
+        const id = voxels[column * height + (wy - minY)];
+        if (id === 0) continue;
+        const water = isWaterBlock(id);
+        const target = water ? liquids : solids;
+        for (const dir of DIRECTIONS) {
+          const nx = x + (dir === 'east' ? 1 : dir === 'west' ? -1 : 0);
+          const nz = z + (dir === 'south' ? 1 : dir === 'north' ? -1 : 0);
+          const ny = wy + (dir === 'top' ? 1 : dir === 'bottom' ? -1 : 0);
+          const occupancy = occupancyAt(originX + nx, ny, originZ + nz);
+          const expose = water ? occupancy === AIR : occupancy !== OPAQUE;
+          const worldFloor = !water && dir === 'bottom' && wy === minY;
+          if (!expose && !worldFloor) continue;
 
-      const spans = columnSpans(chunk, x, z);
-      if (spans.length === 0) continue;
-
-      const waterColumn = isWaterBiome(biomeName) && surfaceY < WATER_SURFACE_Y;
-
-      for (let index = 0; index < Math.min(spans.length, maxSpans); index++) {
-        const span = spans[index];
-        const topY = span.end + 1;
-        const isSurfaceSpan = index === 0;
-        const topMaterial: Rgb =
-          isSurfaceSpan && !waterColumn
-            ? topColor
-            : isSurfaceSpan && waterColumn
-              ? shade(surfaceColor(kind), 0.9)
-              : span.end < -16
-                ? DEEPSLATE
-                : dimension === 'nether'
-                  ? [92, 38, 38]
-                  : dimension === 'end'
-                    ? [208, 210, 150]
-                    : STONE;
-
-        solids.quad(
-          [x, topY, z],
-          [x + 1, topY, z],
-          [x + 1, topY, z + 1],
-          [x, topY, z + 1],
-          [0, 1, 0],
-          topMaterial,
-          1,
-        );
-
-        if (isSurfaceSpan && span.start <= chunk.minY + 2) {
-          solids.quad(
-            [x, span.start, z],
-            [x, span.start, z + 1],
-            [x + 1, span.start, z + 1],
-            [x + 1, span.start, z],
-            [0, -1, 0],
-            BEDROCK,
-            0.65,
+          const face = dir === 'top' ? 'top' : dir === 'bottom' ? 'bottom' : 'side';
+          const textureName = faceTexture(id, dir);
+          const color = faceColor(id, face, shadeFor(dir), atlas, biomeName);
+          target.quad(
+            faceVertices(x, wy, z, dir),
+            FACE_NORMAL[dir],
+            color,
+            uvFor(textureName),
+            // Looking at a block from outside, screen-right runs opposite to
+            // the naive +x/+z axis on every side face.
+            face === 'side',
           );
         }
-
-        for (let y = span.start; y <= span.end; y++) {
-          const material: Rgb =
-            isSurfaceSpan && index === 0 ? sideMaterial(kind, y, surfaceY) : y < -16 ? DEEPSLATE : STONE;
-          if (!solidAt(x - 1, z, y)) {
-            solids.quad(
-              [x, y, z],
-              [x, y + 1, z],
-              [x, y + 1, z + 1],
-              [x, y, z + 1],
-              [-1, 0, 0],
-              material,
-              0.78,
-            );
-          }
-          if (!solidAt(x + 1, z, y)) {
-            solids.quad(
-              [x + 1, y, z],
-              [x + 1, y, z + 1],
-              [x + 1, y + 1, z + 1],
-              [x + 1, y + 1, z],
-              [1, 0, 0],
-              material,
-              0.86,
-            );
-          }
-          if (!solidAt(x, z - 1, y)) {
-            solids.quad(
-              [x + 1, y, z],
-              [x + 1, y + 1, z],
-              [x, y + 1, z],
-              [x, y, z],
-              [0, 0, -1],
-              material,
-              0.72,
-            );
-          }
-          if (!solidAt(x, z + 1, y)) {
-            solids.quad(
-              [x, y, z + 1],
-              [x, y + 1, z + 1],
-              [x + 1, y + 1, z + 1],
-              [x + 1, y, z + 1],
-              [0, 0, 1],
-              material,
-              0.8,
-            );
-          }
-        }
-      }
-
-      if (waterColumn && surfaceY < WATER_SURFACE_Y) {
-        water.quad(
-          [x, WATER_SURFACE_Y, z],
-          [x + 1, WATER_SURFACE_Y, z],
-          [x + 1, WATER_SURFACE_Y, z + 1],
-          [x, WATER_SURFACE_Y, z + 1],
-          [0, 1, 0],
-          WATER,
-          1,
-        );
       }
     }
   }
 
   const solid = solids.build();
-  const waterGeometry = water.build();
+  const water = liquids.build();
+  let surfaceSum = 0;
+  for (let column = 0; column < 256; column++) surfaceSum += chunk.surface[column] ?? minY;
+
   return {
     solid,
-    water: waterGeometry,
-    triangles: (solid?.triangles ?? 0) + (waterGeometry?.triangles ?? 0),
-    surfaceAverage: surfaceSamples ? surfaceSum / surfaceSamples : 64,
+    water,
+    triangles: (solid?.triangles ?? 0) + (water?.triangles ?? 0),
+    surfaceAverage: surfaceSum / 256,
   };
 }

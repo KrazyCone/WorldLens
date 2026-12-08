@@ -43,6 +43,9 @@ export interface ChunkTerrain {
   solid: Uint8Array;
   surface: Int32Array;
   biomes: Int32Array;
+  /** Imported saves also carry the real palette and per-voxel block indices. */
+  palette?: string[];
+  indices?: Uint16Array;
 }
 
 export class EngineClient {

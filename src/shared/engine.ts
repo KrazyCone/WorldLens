@@ -69,6 +69,8 @@ export interface TerrainPayload {
     solid: Uint8Array;
     surface: Int32Array;
     biomes: Int32Array;
+    palette?: string[];
+    indices?: Uint16Array;
   }[];
 }
 

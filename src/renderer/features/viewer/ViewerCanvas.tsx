@@ -8,6 +8,8 @@ import type { ChunkTerrain } from '../../engine/client';
 import { ViewerControls, type CameraMode } from './controls';
 import { createStructureMarkers, createWaypointMarkers, disposeMarkers, updateLabelScales, type MarkerHandle } from './markers';
 import { buildChunkGeometry, type NeighborChunks } from './terrain';
+import { structureDepth } from './features';
+import { loadViewerAtlas, type ViewerAtlas } from './textures';
 
 export interface ViewerStats {
   chunks: number;
@@ -21,26 +23,38 @@ export interface ViewerStats {
   mode: CameraMode;
 }
 
+export interface TextureInfo {
+  label: string;
+  source: string | null;
+}
+
 interface ViewerProps {
   worldKey: string;
   dimension: Dimension;
+  initialFocus: { x: number; y: number; z: number } | null;
+  initialCenter: { x: number; z: number };
   caves: boolean;
+  trees: boolean;
   mode: CameraMode;
   rebuildNonce: number;
-  teleport: { x: number; y: number; z: number; nonce: number } | null;
+  teleport: { x: number; y: number; z: number; nonce: number; near?: boolean } | null;
   onCreateWaypoint: (point: { x: number; y: number; z: number }) => void;
   onSelectStructure: (structure: StructureMarker | null) => void;
   onStats: (stats: ViewerStats) => void;
   onModeChange: (mode: CameraMode) => void;
+  onTextureInfo?: (info: TextureInfo | null) => void;
 }
 
 interface ViewerApi {
   setWaypoints: (waypoints: Waypoint[]) => void;
   setCaves: (enabled: boolean) => void;
+  setTrees: (enabled: boolean) => void;
   teleport: (x: number, y: number, z: number) => void;
+  flyTo: (x: number, y: number, z: number) => void;
   setMode: (mode: CameraMode) => void;
   reset: () => void;
   rebuild: () => void;
+  lock: () => void;
 }
 
 interface ChunkObject {
@@ -89,7 +103,10 @@ function createSkyTexture(dimension: Dimension): THREE.CanvasTexture {
 export function ViewerCanvas({
   worldKey,
   dimension,
+  initialFocus,
+  initialCenter,
   caves,
+  trees,
   mode,
   rebuildNonce,
   teleport,
@@ -97,19 +114,22 @@ export function ViewerCanvas({
   onSelectStructure,
   onStats,
   onModeChange,
+  onTextureInfo,
 }: ViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<ViewerApi | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [locked, setLocked] = useState(false);
   const propsRef = useRef({
     onCreateWaypoint,
     onSelectStructure,
     onStats,
     onModeChange,
+    onTextureInfo,
     teleport,
   });
-  propsRef.current = { onCreateWaypoint, onSelectStructure, onStats, onModeChange, teleport };
+  propsRef.current = { onCreateWaypoint, onSelectStructure, onStats, onModeChange, onTextureInfo, teleport };
   const settings = useApp((state) => state.settings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -120,6 +140,9 @@ export function ViewerCanvas({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    setError(null);
+    setContextLost(false);
+    setLocked(false);
 
     const probeCanvas = document.createElement('canvas');
     const probe = probeCanvas.getContext('webgl2');
@@ -147,6 +170,8 @@ export function ViewerCanvas({
     let raf = 0;
     const world = provider();
     const biomeNames = world.biomeNames;
+    const seed = world.seed;
+    const isSeedWorld = world.kind === 'seed';
 
     const performanceSettings = () => settingsRef.current.performance;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, performanceSettings().maxPixelRatio));
@@ -185,18 +210,25 @@ export function ViewerCanvas({
     const gridMaterial = grid.material as THREE.Material;
     gridMaterial.transparent = true;
     gridMaterial.opacity = 0.18;
-    grid.position.y = dimension === 'overworld' ? 0 : 0;
+    grid.position.y = 0;
     scene.add(grid);
 
-    const solidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide });
-    const waterMaterial = new THREE.MeshPhongMaterial({
-      color: 0x3b74d6,
+    const solidMaterial = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    const waterMaterial = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.72,
       depthWrite: false,
-      shininess: 80,
       side: THREE.DoubleSide,
     });
+
+    let atlas: ViewerAtlas | null = null;
+    let treesEnabled = trees;
+    let geodes: StructureMarker[] = [];
+    let mineshafts: StructureMarker[] = [];
 
     const chunkData = new Map<string, ChunkTerrain>();
     const chunkObjects = new Map<string, ChunkObject>();
@@ -209,6 +241,8 @@ export function ViewerCanvas({
     let structureSprites: THREE.Sprite[] = [];
     let needsInitialFocus = true;
     let lastStructureFetch = { x: Number.NaN, z: Number.NaN, at: 0 };
+    let lastFeatureKey = '';
+    let structureToken = 0;
     let cavesEnabled = caves;
     let totalTriangles = 0;
     let planClock = 0;
@@ -224,6 +258,9 @@ export function ViewerCanvas({
 
     const controls = new ViewerControls(camera, canvas, {
       onModeChange: (mode) => propsRef.current.onModeChange(mode),
+      onLockChange: (value) => {
+        if (alive) setLocked(value);
+      },
       onPick: (event) => {
         const structureHit = raycast(event.clientX, event.clientY, structureSprites)[0];
         if (structureHit) {
@@ -256,7 +293,15 @@ export function ViewerCanvas({
     if (modeRef.current !== 'fly') controls.setMode(modeRef.current);
 
     const spawn = world.spawn ?? { x: 0, z: 0 };
-    controls.setPosition(spawn.x, 72, spawn.z);
+    const center = initialCenter ?? spawn;
+    if (initialFocus) {
+      // Start beside the feature the user came here for. The depth stakes are
+      // visible through terrain, so an underground feature stays findable.
+      controls.setNear(initialFocus.x, initialFocus.y, initialFocus.z, 14);
+      needsInitialFocus = false;
+    } else {
+      controls.setPosition(center.x, 72, center.z);
+    }
 
     const raycaster = new THREE.Raycaster();
     function raycast(clientX: number, clientY: number, objects: THREE.Object3D[]) {
@@ -303,7 +348,14 @@ export function ViewerCanvas({
         negZ: chunkData.get(key(cx, cz - 1)),
         posZ: chunkData.get(key(cx, cz + 1)),
       };
-      const geometry = buildChunkGeometry(data, neighbors, biomeNames, dimension, { caves: cavesEnabled });
+      const geometry = buildChunkGeometry(data, neighbors, biomeNames, dimension, {
+        caves: cavesEnabled,
+        seed,
+        atlas,
+        trees: treesEnabled,
+        geodes,
+        mineshafts,
+      });
 
       disposeChunkObject(chunkObjects.get(chunkKey));
       const object: ChunkObject = { triangles: geometry.triangles };
@@ -313,6 +365,7 @@ export function ViewerCanvas({
         buffer.setAttribute('position', new THREE.BufferAttribute(geometry.solid.positions, 3));
         buffer.setAttribute('normal', new THREE.BufferAttribute(geometry.solid.normals, 3));
         buffer.setAttribute('color', new THREE.BufferAttribute(geometry.solid.colors, 3));
+        if (geometry.solid.uvs.length) buffer.setAttribute('uv', new THREE.BufferAttribute(geometry.solid.uvs, 2));
         buffer.computeBoundingSphere();
         const mesh = new THREE.Mesh(buffer, solidMaterial);
         mesh.position.set(cx * 16, 0, cz * 16);
@@ -328,9 +381,12 @@ export function ViewerCanvas({
         const buffer = new THREE.BufferGeometry();
         buffer.setAttribute('position', new THREE.BufferAttribute(geometry.water.positions, 3));
         buffer.setAttribute('normal', new THREE.BufferAttribute(geometry.water.normals, 3));
+        buffer.setAttribute('color', new THREE.BufferAttribute(geometry.water.colors, 3));
+        if (geometry.water.uvs.length) buffer.setAttribute('uv', new THREE.BufferAttribute(geometry.water.uvs, 2));
         buffer.computeBoundingSphere();
         const mesh = new THREE.Mesh(buffer, waterMaterial);
         mesh.position.set(cx * 16, 0, cz * 16);
+        mesh.renderOrder = 2;
         scene.add(mesh);
         object.water = mesh;
       }
@@ -395,6 +451,7 @@ export function ViewerCanvas({
           if (!alive) return;
           inFlight.delete(chunkKey);
           missing.add(chunkKey);
+          window.setTimeout(() => missing.delete(chunkKey), 15000);
           if (chunkObjects.size === 0) {
             setError(caught instanceof Error ? caught.message : 'Terrain generation failed.');
           }
@@ -439,6 +496,12 @@ export function ViewerCanvas({
       }
     }
 
+    function depthAdjusted(structure: StructureMarker): StructureMarker {
+      if (!isSeedWorld) return structure;
+      const depth = structureDepth(structure.key, structure.x, structure.z, seed);
+      return depth == null ? structure : { ...structure, y: depth };
+    }
+
     function refreshStructures(force = false) {
       const now = performance.now();
       const moved = Math.hypot(camera.position.x - lastStructureFetch.x, camera.position.z - lastStructureFetch.z);
@@ -447,21 +510,54 @@ export function ViewerCanvas({
       lastStructureFetch = { x: camera.position.x, z: camera.position.z, at: now };
       const types = STRUCTURES.filter((structure) => structure.dimension === dimension).map((structure) => structure.type);
       const radius = Math.max(192, performanceSettings().renderDistance * 16 * 1.4);
-      void world
-        .structures({
+      const token = ++structureToken;
+      void Promise.all([
+        world.structures({
           dimension,
           types,
           centerX: camera.position.x,
           centerZ: camera.position.z,
           radiusBlocks: radius,
+          limit: 120,
+        }),
+        world.structures({
+          dimension,
+          types: [17],
+          centerX: camera.position.x,
+          centerZ: camera.position.z,
+          radiusBlocks: radius * 1.25,
           limit: 80,
-        })
-        .then((structures) => {
-          if (!alive) return;
+        }),
+        world.structures({
+          dimension,
+          types: [15],
+          centerX: camera.position.x,
+          centerZ: camera.position.z,
+          radiusBlocks: radius * 1.25,
+          limit: 40,
+        }),
+      ])
+        .then(([markers, geodeList, shaftList]) => {
+          if (!alive || token !== structureToken) return;
+          const merged = new Map<string, StructureMarker>();
+          for (const structure of [...markers, ...geodeList, ...shaftList]) merged.set(structure.id, depthAdjusted(structure));
+          const list = Array.from(merged.values());
+          const nextGeodes = list.filter((structure) => structure.key === 'geode');
+          const nextShafts = list.filter((structure) => structure.key === 'mineshaft');
+          const featureKey = [...nextGeodes, ...nextShafts]
+            .map((structure) => `${structure.id}:${structure.y ?? 0}`)
+            .sort()
+            .join('|');
+          const changed = featureKey !== lastFeatureKey;
+          lastFeatureKey = featureKey;
+          geodes = nextGeodes;
+          mineshafts = nextShafts;
+
           disposeMarkers(structureMarkers);
-          structureMarkers = createStructureMarkers(structures);
+          structureMarkers = createStructureMarkers(list);
           structureSprites = structureMarkers.pickables;
           scene.add(structureMarkers.group);
+          if (changed) rebuildAll();
         })
         .catch(() => undefined);
     }
@@ -481,18 +577,25 @@ export function ViewerCanvas({
         cavesEnabled = enabled;
         rebuildAll();
       },
+      setTrees: (enabled) => {
+        if (treesEnabled === enabled) return;
+        treesEnabled = enabled;
+        rebuildAll();
+      },
       teleport: (x, y, z) => controls.setPosition(x, y, z),
+      flyTo: (x, y, z) => controls.setNear(x, y, z),
       setMode: (nextMode) => controls.setMode(nextMode),
       reset: () => {
         controls.resetRequested = true;
       },
       rebuild: () => rebuildAll(),
+      lock: () => controls.requestLook(),
     };
     apiRef.current.setWaypoints(waypoints);
 
     let pointerTimer = 0;
     const onPointerMove = (event: PointerEvent) => {
-      if (pointerTimer) return;
+      if (pointerTimer || document.pointerLockElement === canvas) return;
       pointerTimer = window.setTimeout(() => {
         pointerTimer = 0;
         const hit = raycast(event.clientX, event.clientY, solidMeshes)[0];
@@ -539,6 +642,27 @@ export function ViewerCanvas({
 
     refreshStructures(true);
     planChunks();
+
+    // Textures stream in after the first coloured frames, then every loaded
+    // chunk is rebuilt with UVs and the atlas material.
+    void loadViewerAtlas(world.version)
+      .then((loaded) => {
+        if (!alive) {
+          loaded.dispose();
+          return;
+        }
+        atlas = loaded;
+        solidMaterial.map = loaded.texture;
+        solidMaterial.alphaTest = 0.35;
+        solidMaterial.needsUpdate = true;
+        waterMaterial.map = loaded.texture;
+        waterMaterial.needsUpdate = true;
+        rebuildAll();
+        propsRef.current.onTextureInfo?.({ label: loaded.label, source: loaded.source });
+      })
+      .catch(() => {
+        if (alive) propsRef.current.onTextureInfo?.({ label: 'Built-in textures', source: null });
+      });
 
     let last = performance.now();
     let frames = 0;
@@ -641,12 +765,15 @@ export function ViewerCanvas({
       canvas.removeEventListener('webglcontextlost', onLost);
       canvas.removeEventListener('webglcontextrestored', onRestored);
       apiRef.current = null;
+      setLocked(false);
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
       controls.dispose();
       for (const object of chunkObjects.values()) disposeChunkObject(object);
       chunkObjects.clear();
       chunkData.clear();
       disposeMarkers(structureMarkers);
       disposeMarkers(waypointMarkers);
+      atlas?.dispose();
       solidMaterial.dispose();
       waterMaterial.dispose();
       skyTexture.dispose();
@@ -658,6 +785,7 @@ export function ViewerCanvas({
       renderer.forceContextLoss();
       scene.clear();
       canvas.remove();
+      propsRef.current.onTextureInfo?.(null);
     };
     // The scene is rebuilt from scratch when the world or dimension changes.
   }, [worldKey, dimension]);
@@ -671,6 +799,10 @@ export function ViewerCanvas({
   }, [caves]);
 
   useEffect(() => {
+    apiRef.current?.setTrees(trees);
+  }, [trees]);
+
+  useEffect(() => {
     apiRef.current?.setMode(mode);
   }, [mode]);
 
@@ -680,11 +812,27 @@ export function ViewerCanvas({
 
   useEffect(() => {
     if (!teleport) return;
-    apiRef.current?.teleport(teleport.x, teleport.y, teleport.z);
+    if (teleport.near) apiRef.current?.flyTo(teleport.x, teleport.y, teleport.z);
+    else apiRef.current?.teleport(teleport.x, teleport.y, teleport.z);
   }, [teleport]);
 
   return (
     <div className="viewer-stage" ref={containerRef}>
+      {!error && !contextLost && mode === 'fly' && !locked && (
+        <button className="viewer-look-hint" onClick={() => apiRef.current?.lock()} type="button">
+          <span className="viewer-look-mouse" aria-hidden="true" />
+          <span>
+            Click to look around
+            <span className="viewer-look-sub">Right-click works too · Esc releases the mouse</span>
+          </span>
+        </button>
+      )}
+      {locked && <div className="viewer-crosshair" aria-hidden="true" />}
+      {locked && (
+        <div className="viewer-look-state">
+          Mouse look · <kbd>Esc</kbd> to release
+        </div>
+      )}
       {error && (
         <div className="viewer-overlay">
           <div className="viewer-overlay-card">

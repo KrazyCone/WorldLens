@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.2
+
+- The 3D viewer now locks the mouse for proper first-person look: click the view or right-click to capture it, move the mouse to look, and press Esc to release it. The old drag-to-look fallback still works if a platform refuses the lock.
+- Block textures are read from the user's installed Minecraft Java Edition (asset index and objects) and applied to the voxel meshes, including animated-texture first frames, legacy texture names and biome tinting. No Mojang assets are bundled; a generated fallback is used when no installation is found.
+- The 3D viewer now renders a true voxel mesh instead of a height field: water is a volume to sea level, caves and overhangs are visible, and side textures read upright.
+- Added biome-appropriate trees, hollow amethyst geodes and timbered mineshafts at their predicted seed positions. Feature depth is now one deterministic value shared by the marker and every chunk, so the depth stake cannot disagree with the generated geometry.
+- Imported saves render their saved blocks, including water, logs, leaves, ores, geodes, mineshaft materials, stairs, slabs and wool. Shapes are full cubes and unsupported blocks become stone.
+- Geode and mineshaft markers now include a depth stake down to the predicted Y, and Fly there places the camera next to the feature.
+- Fly there in Structures now opens the 3D viewer at the selected feature instead of spawn, keeps the structure card open, and starts the camera beside it. Opening the viewer from the map without a selected structure starts at the map centre instead of spawn.
+- The viewer HUD reports the texture source and has a Trees toggle. The structure panel marks seed-world geodes and mineshafts as approximate.
+
 ## 0.1.1
 
 - Fixed the macOS build starting with no visible window. The window now opens immediately instead of waiting for a first paint, so a slow or failed renderer can no longer leave WorldLens running in the background with nothing on screen.

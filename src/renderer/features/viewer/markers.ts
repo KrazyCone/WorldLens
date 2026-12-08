@@ -1,9 +1,12 @@
 import {
+  BoxGeometry,
   BufferGeometry,
   CanvasTexture,
   Group,
   Line,
   LineBasicMaterial,
+  Mesh,
+  MeshBasicMaterial,
   Sprite,
   SpriteMaterial,
   Vector3,
@@ -88,11 +91,28 @@ export function createStructureMarkers(structures: StructureMarker[]): MarkerHan
   for (const structure of structures) {
     const color = structureColor(structure);
     const y = structure.y ?? 70;
-    const sprite = makeSprite(structure.label, color, undefined, 12);
-    sprite.position.set(structure.x, y + 16, structure.z);
+    const approximate = structure.source === 'generated' && (structure.key === 'geode' || structure.key === 'mineshaft');
+    const sprite = makeSprite(structure.label, color, approximate ? 'approximate depth' : undefined, 12);
+    sprite.position.set(structure.x, y + 12, structure.z);
     sprite.userData.structure = structure;
     group.add(sprite);
     pickables.push(sprite);
+
+    // A depth stake makes underground features findable in the fly camera.
+    group.add(
+      lineBetween(
+        new Vector3(structure.x, y, structure.z),
+        new Vector3(structure.x, y + 12, structure.z),
+        color,
+      ),
+    );
+    const marker = new Mesh(
+      new BoxGeometry(1.4, 1.4, 1.4),
+      new MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthTest: false }),
+    );
+    marker.position.set(structure.x, y, structure.z);
+    marker.renderOrder = 19;
+    group.add(marker);
   }
   return { group, pickables };
 }
@@ -143,6 +163,9 @@ export function disposeMarkers(handle: MarkerHandle | null) {
     } else if (child instanceof Line) {
       child.geometry.dispose();
       (child.material as LineBasicMaterial).dispose();
+    } else if (child instanceof Mesh) {
+      child.geometry.dispose();
+      (child.material as MeshBasicMaterial).dispose();
     }
   });
   handle.group.removeFromParent();

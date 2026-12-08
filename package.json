@@ -1,7 +1,7 @@
 {
   "name": "worldlens",
   "productName": "WorldLens",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Minecraft world explorer: seed maps, 3D terrain, structures, ores, waypoints and 3D printing exports.",
   "main": "dist/main/index.js",
   "license": "MIT",

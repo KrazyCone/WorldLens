@@ -4,7 +4,7 @@
 
 ```bash
 npm run typecheck   # renderer, main, preload
-npm test            # vitest, 37 tests
+npm test            # vitest, 51 tests
 npm run build       # renderer bundle + main process
 ```
 
@@ -13,7 +13,8 @@ What the tests cover:
 - **Engine vectors** (`tests/engine.test.ts`): known outputs for seed 262 on 1.18 — mushroom fields at the origin, village at 192,208, spawn at 420,-92, stronghold ring distances, a full 384-block terrain column with more than 20,000 solid blocks, and diamond candidates inside the valid height range.
 - **Save import** (`tests/anvil.test.ts`): builds a synthetic level.dat and region file, then checks metadata, surface blocks and biomes per column, block volumes including air/stone/surface, structure starts with duplicate merging, region metadata, and missing chunks/dimensions.
 - **3D printing** (`tests/print.test.ts`): a cube becomes 12 triangles and 8 welded vertices; adjacent cubes merge shared faces; hollowing keeps walls; a base closes the model; splitting produces the right number of pieces; STL, 3MF, OBJ/MTL and GLB outputs have valid headers, zip directory entries and accessor counts; non-manifold input is rejected.
-- **Viewer meshing** (`src/renderer/features/viewer/*.test.ts`): terrain mesh construction, face winding, cave spans, and meshing a real generated chunk from the WASM engine.
+- **Viewer meshing** (`src/renderer/features/viewer/*.test.ts`): terrain mesh construction, face winding, cave spans, water volumes from seed and imported palettes, upright side-face UVs, tree placement, geodes, mineshafts, block-name mapping, and meshing a real generated chunk from the WASM engine.
+- **Texture loading** (`tests/textures.test.ts`): builds a temporary `.minecraft/assets` index and object store, then checks that `loadBlockTextures` finds the indexed block textures and returns their PNG bytes unchanged.
 - **Xaero** (`tests/xaero.test.ts`): export writes standard `dim%N` files, import round-trips coordinates, dimensions and visibility, and malformed lines are skipped.
 
 ## Manual checks
@@ -31,6 +32,9 @@ These need a real machine, a GPU, or a Minecraft client. They have not been perf
 - Generate seeds 262 and -4172144997902289642 on 1.18.2 and 1.21.9. Compare the spawn biome and a village position with the in-game `/locate` result.
 - Pan and zoom quickly; the interface should stay responsive while tiles arrive.
 - Fly to Y -50 underground and confirm caves appear; check water lines up with sea level in an ocean.
+- Click the viewer (or right-click) and confirm the mouse is captured, look works, and Esc releases it. Check the same in a packaged build.
+- With Minecraft Java Edition installed, confirm the HUD names the installation and blocks show the game's textures; without it, confirm the HUD says Built-in textures.
+- Find an amethyst geode and a mineshaft in Structures, choose Fly there, and confirm the marker's depth stake leads to the generated feature underground. Confirm trees match the biome and the Trees toggle removes them.
 - Switch dimension three times in a row and confirm old chunks are disposed (GPU memory should not keep growing).
 
 ### Import

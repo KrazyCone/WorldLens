@@ -8,6 +8,7 @@ import type { Dimension, HardwareProfile, UpdateStatus, Waypoint } from '../shar
 import { LiveBridge } from './live';
 import { log, logFile, reportFatal } from './logging';
 import { discoverMinecraft, installCompanionMod, standardSearchPaths } from './minecraft';
+import { loadBlockTextures } from './textures';
 import { LocalStore } from './store';
 import { UpdateService } from './updater';
 import { WorldSession } from './world';
@@ -252,6 +253,7 @@ function registerIpc() {
   });
   ipcMain.handle('minecraft:discover', () => discoverMinecraft());
   ipcMain.handle('minecraft:install-mod', (_event, id: string) => installCompanionMod(id));
+  ipcMain.handle('textures:load', (_event, version?: string) => loadBlockTextures(version));
   ipcMain.handle('dialog:save', async (_event, options: SaveFileOptions) => {
     if (!window) return null;
     const result = await dialog.showSaveDialog(window, {
@@ -429,7 +431,15 @@ function createWindow() {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  // Pointer lock gives the 3D view Minecraft-style mouse look. Everything else
+  // (camera, microphone, notifications) stays denied.
+  const allowedPermissions = new Set(['pointerLock', 'fullscreen']);
+  win.webContents.session.setPermissionRequestHandler((_contents, permission, callback) =>
+    callback(allowedPermissions.has(permission)),
+  );
+  win.webContents.session.setPermissionCheckHandler((_contents, permission) =>
+    allowedPermissions.has(permission),
+  );
 
   const devUrl = process.env.WORLDLENS_DEV_URL;
   if (devUrl) void win.loadURL(devUrl).catch((error) => fail('Could not load the development server.', error));

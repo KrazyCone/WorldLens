@@ -8,6 +8,7 @@ import type {
   WorldOpenResult,
 } from '../../shared/types';
 import { STRUCTURES } from '../../shared/structures';
+import { applyStructureDepth } from '../../shared/features';
 import { engine, type ChunkTerrain, type InitResult } from '../engine/client';
 import { api } from '../platform';
 import { isOreBlock, normalizeBlockName, oreHighlightColor, blockColor } from './blocks';
@@ -56,7 +57,13 @@ class SeedProvider implements WorldProvider {
     engine().biomes({ dimension: 'overworld', x, z, width, height, scale: 4 });
   terrain = (dimension: Dimension, chunks: { cx: number; cz: number }[], onProgress?: (n: number) => void) =>
     engine().terrain(dimension, chunks, onProgress);
-  structures = (query: StructureQuery, onProgress?: (n: number) => void) => engine().structures(query, onProgress);
+  structures = async (query: StructureQuery, onProgress?: (n: number) => void) => {
+    const list = await engine().structures(query, onProgress);
+    // The generator reports surface height for geodes/mineshafts. Use the
+    // shared deterministic depth instead, so the list, map, 3D marker, depth
+    // stake and generated chunks all agree.
+    return applyStructureDepth(list, this.seed);
+  };
   ores = (query: OreQueryMessage, onProgress?: (n: number) => void) => engine().ores(query, onProgress);
   biomeAt = (dimension: Dimension, x: number, y: number, z: number) => engine().biomeAt(dimension, x, y, z);
   async slime(chunks: { cx: number; cz: number }[]) {
@@ -179,6 +186,8 @@ class ImportProvider implements WorldProvider {
         solid,
         surface,
         biomes,
+        palette: volume.palette,
+        indices: volume.indices,
       });
     }
     return result;

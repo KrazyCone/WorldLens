@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dimension } from '../../../shared/types';
+import { STRUCTURE_BY_KEY } from '../../../shared/structures';
 import { Icon } from '../../components/Icon';
 import { Badge, Button, ColorPicker, Field, Modal, Segmented, TextInput, Toggle, Tip } from '../../components/ui';
 import { ViewerCanvas, type ViewerStats } from '../../features/viewer/ViewerCanvas';
@@ -44,9 +45,11 @@ export function ViewerPage({ navigate }: PageProps) {
   const [stats, setStats] = useState<ViewerStats>(EMPTY_STATS);
   const [mode, setMode] = useState<CameraMode>('fly');
   const [caves, setCaves] = useState(true);
+  const [trees, setTrees] = useState(true);
   const [rebuildNonce, setRebuildNonce] = useState(0);
+  const [textureInfo, setTextureInfo] = useState<{ label: string; source: string | null } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [teleport, setTeleport] = useState<{ x: number; y: number; z: number; nonce: number } | null>(null);
+  const [teleport, setTeleport] = useState<{ x: number; y: number; z: number; nonce: number; near?: boolean } | null>(null);
 
   const availableDimensions = useMemo<Dimension[]>(() => {
     const dims = world.imported?.dimensions ?? [];
@@ -65,8 +68,18 @@ export function ViewerPage({ navigate }: PageProps) {
   );
 
   const worldKey = `${world.kind}:${world.record?.id ?? 'none'}:${world.version}:${world.imported?.chunkCount ?? 0}`;
+  // A structure opened from the map or the Structures page should survive the
+  // first render and put the camera at the feature instead of the spawn.
+  const initialFocus = useRef(
+    selectedStructure
+      ? { x: selectedStructure.x, y: selectedStructure.y ?? 70, z: selectedStructure.z }
+      : null,
+  ).current;
+  const lastDimension = useRef(world.dimension);
 
   useEffect(() => {
+    if (lastDimension.current === world.dimension) return;
+    lastDimension.current = world.dimension;
     selectStructure(null);
   }, [world.dimension, selectStructure]);
 
@@ -106,6 +119,7 @@ export function ViewerPage({ navigate }: PageProps) {
   const structureDistance = selectedStructure
     ? Math.hypot(selectedStructure.x - stats.x, selectedStructure.z - stats.z)
     : 0;
+  const structureNote = selectedStructure ? STRUCTURE_BY_KEY.get(selectedStructure.key)?.note : undefined;
 
   const addWaypointHere = async () => {
     const x = Math.round(stats.x);
@@ -125,7 +139,10 @@ export function ViewerPage({ navigate }: PageProps) {
       <ViewerCanvas
         worldKey={worldKey}
         dimension={world.dimension}
+        initialFocus={initialFocus}
+        initialCenter={world.center}
         caves={caves}
+        trees={trees}
         mode={mode}
         rebuildNonce={rebuildNonce}
         teleport={teleport}
@@ -133,6 +150,7 @@ export function ViewerPage({ navigate }: PageProps) {
         onSelectStructure={(structure) => selectStructure(structure)}
         onStats={setStats}
         onModeChange={setMode}
+        onTextureInfo={setTextureInfo}
       />
 
       <div className="viewer-hud top-left">
@@ -152,10 +170,20 @@ export function ViewerPage({ navigate }: PageProps) {
             <Badge>{formatTriangles(stats.triangles)} tris</Badge>
             <Badge tone={stats.fps >= 45 ? 'accent' : undefined}>{Math.round(stats.fps)} fps</Badge>
             <Badge title="Performance preset">{performancePreset}</Badge>
+            <Badge
+              title={
+                textureInfo?.source
+                  ? `Block textures loaded from ${textureInfo.source}. WorldLens reads them from your own Minecraft files and does not redistribute them.`
+                  : 'Using built-in approximate textures. Install Minecraft Java Edition to load the real block textures.'
+              }
+            >
+              {textureInfo ? textureInfo.label : 'Textures…'}
+            </Badge>
             {stats.pending > 0 && <span className="spinner" title={`${stats.pending} chunks queued`} />}
           </div>
           <div className="viewer-row">
             <Toggle checked={caves} onChange={setCaves} label="Cave surfaces" />
+            <Toggle checked={trees} onChange={setTrees} label="Trees" />
             <div className="spacer" />
             <Tip text="Rebuild the loaded terrain">
               <button className="btn ghost icon" aria-label="Rebuild terrain" onClick={() => setRebuildNonce((value) => value + 1)}>
@@ -215,9 +243,9 @@ export function ViewerPage({ navigate }: PageProps) {
           <div className="viewer-legend">
             <div className="viewer-legend-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move</div>
             <div className="viewer-legend-row"><kbd>Space</kbd><kbd>Shift</kbd> up / down</div>
-            <div className="viewer-legend-row"><kbd>RMB</kbd> look · <kbd>MMB</kbd> pan · wheel speed</div>
-            <div className="viewer-legend-row"><kbd>LMB</kbd> waypoint · <kbd>F</kbd> focus · <kbd>R</kbd> spawn</div>
-            <div className="viewer-legend-row"><kbd>O</kbd> toggle orbit · <kbd>Esc</kbd> release mouse</div>
+            <div className="viewer-legend-row"><kbd>Click</kbd> or <kbd>RMB</kbd> to look · <kbd>Esc</kbd> release</div>
+            <div className="viewer-legend-row"><kbd>LMB</kbd> waypoint · <kbd>MMB</kbd> pan · wheel speed</div>
+            <div className="viewer-legend-row"><kbd>F</kbd> focus · <kbd>R</kbd> spawn · <kbd>O</kbd> orbit</div>
           </div>
         </div>
       </div>
@@ -270,18 +298,21 @@ export function ViewerPage({ navigate }: PageProps) {
             </div>
             <div className="viewer-row">
               <span className="viewer-metric">
-                X <strong>{selectedStructure.x}</strong> Z <strong>{selectedStructure.z}</strong>
+                X <strong>{selectedStructure.x}</strong>{' '}
+                {selectedStructure.y != null && <>Y <strong>{selectedStructure.y}</strong> </>}
+                Z <strong>{selectedStructure.z}</strong>
               </span>
               <div className="spacer" />
               <span className="viewer-metric">{Math.round(structureDistance)} blocks</span>
             </div>
             {selectedStructure.detail && <div className="hint">{selectedStructure.detail}</div>}
+            {structureNote && <div className="hint">{structureNote}</div>}
             <div className="viewer-row">
               <Button
                 size="sm"
                 variant="primary"
                 icon="move"
-                onClick={() => goTo(selectedStructure.x, (selectedStructure.y ?? 70) + 20, selectedStructure.z)}
+                onClick={() => setTeleport({ x: selectedStructure.x, y: selectedStructure.y ?? 70, z: selectedStructure.z, nonce: Date.now(), near: true })}
               >
                 Fly there
               </Button>

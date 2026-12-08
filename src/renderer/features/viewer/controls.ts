@@ -13,12 +13,13 @@ interface ControlCallbacks {
   onPick?: (event: PickerEvent) => void;
   onFocus?: (event: PickerEvent) => void;
   onModeChange?: (mode: CameraMode) => void;
+  onLockChange?: (locked: boolean) => void;
 }
 
 /**
- * Mouse and keyboard camera rig. Right-drag looks (pointer lock when the
- * browser allows it), middle-drag pans, wheel changes speed. Orbit mode
- * circles a focus point instead of flying.
+ * Mouse and keyboard camera rig. In fly mode the cursor can be locked, so the
+ * mouse looks around without holding a button, exactly like the game. Orbit
+ * mode circles a focus point instead.
  */
 export class ViewerControls {
   mode: CameraMode = 'fly';
@@ -36,6 +37,7 @@ export class ViewerControls {
   private pointer = { x: 0, y: 0, moved: 0 };
   private listeners: (() => void)[] = [];
   private disposed = false;
+  private locked = false;
 
   constructor(camera: PerspectiveCamera, dom: HTMLElement, callbacks: ControlCallbacks = {}) {
     this.camera = camera;
@@ -60,17 +62,13 @@ export class ViewerControls {
     add(this.dom, 'pointerdown', (event: PointerEvent) => {
       this.dom.focus();
       if (event.button === 2) {
-        this.dragging = 'look';
-        this.dom.setPointerCapture(event.pointerId);
-        if (document.pointerLockElement !== this.dom) {
-          try {
-            const request = this.dom.requestPointerLock();
-            if (request && typeof (request as Promise<void>).catch === 'function') {
-              (request as Promise<void>).catch(() => undefined);
-            }
-          } catch {
-            /* pointer lock is optional; drag look still works */
-          }
+        event.preventDefault();
+        if (this.mode === 'fly' && !this.locked) {
+          // A right click both locks the cursor and starts a drag fallback, so
+          // pointer lock still works if the platform refuses the request.
+          this.requestLook();
+          this.dragging = 'look';
+          this.dom.setPointerCapture(event.pointerId);
         }
       } else if (event.button === 1) {
         this.dragging = 'pan';
@@ -82,6 +80,10 @@ export class ViewerControls {
     });
 
     add(this.dom, 'pointermove', (event: PointerEvent) => {
+      if (this.locked) {
+        this.look(event.movementX, event.movementY);
+        return;
+      }
       if (this.dragging === 'look') {
         this.look(event.movementX, event.movementY);
       } else if (this.dragging === 'pan') {
@@ -91,14 +93,17 @@ export class ViewerControls {
     });
 
     add(this.dom, 'pointerup', (event: PointerEvent) => {
+      if (this.locked) {
+        // Esc (or another caller) releases the lock; a click must not create a
+        // waypoint while the player is looking around.
+        this.dragging = null;
+        return;
+      }
       if (this.dragging && this.dom.hasPointerCapture(event.pointerId)) {
         this.dom.releasePointerCapture(event.pointerId);
       }
       if (event.button === 0 && this.pointer.moved < 5) {
         this.callbacks.onPick?.({ clientX: event.clientX, clientY: event.clientY });
-      }
-      if (event.button === 2) {
-        if (document.pointerLockElement === this.dom) document.exitPointerLock();
       }
       this.dragging = null;
       this.pointer.moved = 0;
@@ -124,6 +129,9 @@ export class ViewerControls {
         this.setMode(this.mode === 'fly' ? 'orbit' : 'fly');
         event.preventDefault();
       }
+      if (event.code === 'Escape' && this.locked) {
+        document.exitPointerLock();
+      }
       if (event.code === 'KeyF') {
         this.callbacks.onFocus?.({ clientX: this.dom.clientWidth / 2, clientY: this.dom.clientHeight / 2 });
       }
@@ -139,11 +147,39 @@ export class ViewerControls {
     add(window, 'blur', () => this.keys.clear());
 
     add(document, 'pointerlockchange', () => {
-      if (document.pointerLockElement !== this.dom) this.dragging = null;
+      const next = document.pointerLockElement === this.dom;
+      if (next === this.locked) return;
+      this.locked = next;
+      if (!next) this.dragging = null;
+      this.callbacks.onLockChange?.(next);
+    });
+
+    add(document, 'pointerlockerror', () => {
+      if (!this.locked) return;
+      this.locked = false;
+      this.dragging = null;
+      this.callbacks.onLockChange?.(false);
     });
   }
 
   resetRequested = false;
+
+  get isLocked() {
+    return this.locked;
+  }
+
+  /** Lock the cursor for mouse look. Must be called from a user gesture. */
+  requestLook() {
+    if (this.disposed || this.mode !== 'fly' || this.locked) return;
+    try {
+      const result = this.dom.requestPointerLock() as unknown;
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch(() => undefined);
+      }
+    } catch {
+      /* dragging still works when pointer lock is unavailable */
+    }
+  }
 
   private look(dx: number, dy: number) {
     const sensitivity = 0.0022;
@@ -167,6 +203,7 @@ export class ViewerControls {
   setMode(mode: CameraMode) {
     if (mode === this.mode) return;
     if (mode === 'orbit') {
+      if (this.locked) document.exitPointerLock();
       const direction = new Vector3();
       this.camera.getWorldDirection(direction);
       this.distance = 80;
@@ -205,6 +242,20 @@ export class ViewerControls {
     this.yaw = 0;
     this.pitch = -0.45;
     this.distance = 60;
+  }
+
+  /** Put the camera close to a point and look straight at it. */
+  setNear(x: number, y: number, z: number, distance = 9) {
+    this.target.set(x, y, z);
+    const offset = new Vector3(0.72, 0.5, 0.72).normalize().multiplyScalar(distance);
+    this.camera.position.set(x + offset.x, y + offset.y, z + offset.z);
+    const dx = x - this.camera.position.x;
+    const dy = y - this.camera.position.y;
+    const dz = z - this.camera.position.z;
+    const length = Math.max(0.0001, Math.hypot(dx, dy, dz));
+    this.yaw = Math.atan2(-dx, -dz);
+    this.pitch = Math.asin(clamp(dy / length, -1, 1));
+    this.distance = distance;
   }
 
   update(dt: number) {
@@ -246,6 +297,7 @@ export class ViewerControls {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.locked) document.exitPointerLock();
     for (const remove of this.listeners) remove();
     this.listeners = [];
     this.keys.clear();

@@ -87,6 +87,7 @@ const browserApi: WorldLensApi = {
     ok: false,
     message: 'Installing the companion mod requires the WorldLens desktop app.',
   }),
+  loadBlockTextures: async () => ({ source: null, textures: [] }),
   chooseSaveFile: async () => {
     throw new Error('Saving files requires the WorldLens desktop app.');
   },

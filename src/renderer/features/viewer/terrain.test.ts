@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ChunkTerrain } from '../../engine/client';
+import { seedToNumber, treeForColumn } from './features';
 import { buildChunkGeometry } from './terrain';
+import type { ViewerAtlas } from './textures';
 
 function flatChunk(options: {
   surface?: number;
@@ -112,5 +114,135 @@ describe('chunk terrain meshing', () => {
     const xValues = positions.filter((_, index) => index % 3 === 0);
     expect(Math.max(...xValues)).toBeLessThanOrEqual(16);
     expect(Math.min(...xValues)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('renders water as a volume from imported palettes, including sides', () => {
+    const height = 64;
+    const indices = new Uint16Array(256 * height);
+    const column = 0;
+    indices[column * height + 60] = 1;
+    const biomes = new Int32Array(256);
+    const surface = new Int32Array(256).fill(61);
+    const chunk: ChunkTerrain = {
+      cx: 0,
+      cz: 0,
+      dimension: 'overworld',
+      minY: 0,
+      height,
+      solid: new Uint8Array(256 * height),
+      surface,
+      biomes,
+      palette: ['air', 'water', 'stone'],
+      indices,
+    };
+    const result = buildChunkGeometry(chunk, {}, ['plains'], 'overworld', { caves: true });
+    expect(result.water).not.toBeNull();
+    // Top, bottom, east and south faces are exposed; the two unloaded chunk
+    // edges stay closed, so the result is four quads.
+    expect(result.water!.triangles).toBe(8);
+    const ys = Array.from(result.water!.positions).filter((_, index) => index % 3 === 1);
+    expect(Math.max(...ys)).toBe(61);
+    expect(Math.min(...ys)).toBe(60);
+  });
+
+  it('keeps side textures upright on every horizontal face', () => {
+    const height = 64;
+    const indices = new Uint16Array(256 * height);
+    const column = 8 * 16 + 8;
+    indices[column * height + 10] = 1;
+    const chunk: ChunkTerrain = {
+      cx: 0,
+      cz: 0,
+      dimension: 'overworld',
+      minY: 0,
+      height,
+      solid: new Uint8Array(256 * height),
+      surface: new Int32Array(256).fill(11),
+      biomes: new Int32Array(256),
+      palette: ['air', 'stone'],
+      indices,
+    };
+    const atlas = {
+      uv: () => ({ u0: 0, v0: 0, u1: 1, v1: 1 }),
+    } as unknown as ViewerAtlas;
+    const result = buildChunkGeometry(chunk, {}, ['plains'], 'overworld', { caves: true, atlas });
+    const geometry = result.solid!;
+    const sides: Record<string, [number, number, number]> = {
+      east: [1, 0, 0],
+      west: [-1, 0, 0],
+      south: [0, 0, 1],
+      north: [0, 0, -1],
+    };
+    // Screen-right when viewed from outside each face. The texture's u=1
+    // edge must sit on that side, so side textures are not mirrored.
+    const rightEdge: Record<string, { axis: 'x' | 'z'; value: number }> = {
+      east: { axis: 'z', value: 8 },
+      west: { axis: 'z', value: 9 },
+      south: { axis: 'x', value: 9 },
+      north: { axis: 'x', value: 8 },
+    };
+    for (const [name, normal] of Object.entries(sides)) {
+      let low = 0;
+      let high = 0;
+      let lowWrong = 0;
+      let highWrong = 0;
+      let uWrong = 0;
+      for (let vertex = 0; vertex < geometry.triangles * 3; vertex++) {
+        const nx = geometry.normals[vertex * 3];
+        const ny = geometry.normals[vertex * 3 + 1];
+        const nz = geometry.normals[vertex * 3 + 2];
+        if (nx !== normal[0] || ny !== normal[1] || nz !== normal[2]) continue;
+        const x = geometry.positions[vertex * 3];
+        const y = geometry.positions[vertex * 3 + 1];
+        const z = geometry.positions[vertex * 3 + 2];
+        const v = geometry.uvs[vertex * 2 + 1];
+        const u = geometry.uvs[vertex * 2];
+        if (y === 10) {
+          low++;
+          if (v > 0.01) lowWrong++;
+        } else if (y === 11) {
+          high++;
+          if (v < 0.99) highWrong++;
+        }
+        const edge = rightEdge[name];
+        const onRight = (edge.axis === 'x' ? x : z) === edge.value;
+        if (Math.abs(u - (onRight ? 1 : 0)) > 0.01) uWrong++;
+      }
+      expect(low, `${name} bottom vertices`).toBeGreaterThan(0);
+      expect(high, `${name} top vertices`).toBeGreaterThan(0);
+      expect(lowWrong, `${name} bottom UVs`).toBe(0);
+      expect(highWrong, `${name} top UVs`).toBe(0);
+      expect(uWrong, `${name} horizontal UVs`).toBe(0);
+    }
+  });
+
+  it('adds trees in forest biomes', () => {
+    let seed = '';
+    let hasTree = false;
+    for (let attempt = 0; attempt < 200 && !hasTree; attempt++) {
+      seed = `tree-${attempt}`;
+      for (let x = 0; x < 16 && !hasTree; x++) {
+        for (let z = 0; z < 16 && !hasTree; z++) {
+          hasTree = treeForColumn(seedToNumber(seed), x, z, 'forest') !== null;
+        }
+      }
+    }
+    expect(hasTree).toBe(true);
+    const forestChunk = () => {
+      const chunk = flatChunk({ surface: 64, biome: 4 });
+      chunk.biomes.fill(4);
+      return chunk;
+    };
+    const withTrees = buildChunkGeometry(forestChunk(), {}, ['plains', '', '', '', 'forest'], 'overworld', {
+      caves: true,
+      seed,
+      trees: true,
+    });
+    const withoutTrees = buildChunkGeometry(forestChunk(), {}, ['plains', '', '', '', 'forest'], 'overworld', {
+      caves: true,
+      seed,
+      trees: false,
+    });
+    expect(withTrees.triangles).toBeGreaterThan(withoutTrees.triangles);
   });
 });
