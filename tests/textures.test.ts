@@ -19,13 +19,11 @@ const TEXTURES = [
 
 let home = '';
 let originalHome: string | undefined;
+let originalUserProfile: string | undefined;
+let originalAppData: string | undefined;
 let payload: Awaited<ReturnType<typeof import('../src/main/textures').loadBlockTextures>>;
 
-beforeAll(async () => {
-  originalHome = process.env.HOME;
-  home = await mkdtemp(path.join(os.tmpdir(), 'worldlens-textures-'));
-  process.env.HOME = home;
-  const assets = path.join(home, '.minecraft', 'assets');
+async function writeAssets(assets: string) {
   await mkdir(path.join(assets, 'indexes'), { recursive: true });
   const objects: Record<string, { hash: string; size: number }> = {};
   for (const name of TEXTURES) {
@@ -34,11 +32,28 @@ beforeAll(async () => {
     await mkdir(path.join(assets, 'objects', hash.slice(0, 2)), { recursive: true });
     await writeFile(path.join(assets, 'objects', hash.slice(0, 2), hash), Buffer.from(PNG_1X1, 'base64'));
   }
-  await writeFile(
-    path.join(assets, 'indexes', '1.21.json'),
-    JSON.stringify({ objects }),
-    'utf8',
-  );
+  await writeFile(path.join(assets, 'indexes', '1.21.json'), JSON.stringify({ objects }), 'utf8');
+}
+
+beforeAll(async () => {
+  originalHome = process.env.HOME;
+  originalUserProfile = process.env.USERPROFILE;
+  originalAppData = process.env.APPDATA;
+  home = await mkdtemp(path.join(os.tmpdir(), 'worldlens-textures-'));
+  process.env.HOME = home;
+  // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+  process.env.USERPROFILE = home;
+  const appData = path.join(home, 'AppData', 'Roaming');
+  process.env.APPDATA = appData;
+
+  // Create the fixture where the launcher keeps assets on this platform.
+  const roots = [path.join(home, '.minecraft', 'assets')];
+  if (process.platform === 'darwin') {
+    roots.push(path.join(home, 'Library', 'Application Support', 'minecraft', 'assets'));
+  }
+  if (process.platform === 'win32') roots.push(path.join(appData, '.minecraft', 'assets'));
+  for (const assets of roots) await writeAssets(assets);
+
   const { loadBlockTextures } = await import('../src/main/textures');
   payload = await loadBlockTextures('1.21');
 });
@@ -46,6 +61,10 @@ beforeAll(async () => {
 afterAll(async () => {
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
+  if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = originalUserProfile;
+  if (originalAppData === undefined) delete process.env.APPDATA;
+  else process.env.APPDATA = originalAppData;
   if (home) await rm(home, { recursive: true, force: true });
 });
 
