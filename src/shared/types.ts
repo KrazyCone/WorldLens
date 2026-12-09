@@ -2,7 +2,7 @@ export type Edition = 'java' | 'bedrock';
 export type Dimension = 'overworld' | 'nether' | 'end';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type PerformancePreset = 'low' | 'medium' | 'high' | 'ultra';
-/** `minecraft` follows the game's own block textures and colours; `worldlens` is the original flat fallback art. */
+/** `minecraft` uses the texture pack built into the app; `worldlens` is the original flat fallback art. */
 export type TextureStyle = 'minecraft' | 'worldlens';
 
 export const DIMENSIONS: Dimension[] = ['overworld', 'nether', 'end'];

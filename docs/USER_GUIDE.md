@@ -27,7 +27,7 @@ Keyboard: arrow keys pan, `+`/`-` zoom, `B` creates a waypoint at the cursor, `C
 
 The viewer loads 16×16 chunks around the camera and builds a voxel mesh from the actual solid/air volume for the version. Water is a real volume to sea level, caves appear where the density leaves air, and the surface colour follows the biome. Seed worlds also get trees for the biome, plus amethyst geodes and mineshafts at their predicted positions. Imported saves render the saved blocks rather than synthesizing features, though every block is drawn as a full cube and blocks outside WorldLens's catalogue become stone.
 
-Block textures are read from the Minecraft Java Edition installation on this computer. Nothing from Mojang is bundled with WorldLens. The HUD shows which installation was used; if none is found it says **Built-in textures** and uses generated approximations.
+Block textures come from a 16×16 pixel-art pack built into WorldLens, so the 3D view needs no Minecraft installation. The pack is Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by XSSheep, used under CC BY 4.0 (see `THIRD_PARTY_NOTICES.md`). The HUD badge says **Minecraft-like (built in)**. Settings → Block textures switches to the original WorldLens art.
 
 Seed-world trees and underground features are representative rather than exact copies of Minecraft's own generation: their positions come from the seed, but the exact block layout is reconstructed. Imported saves show saved blocks, but not their exact shapes (stairs and slabs are cubes, and unsupported blocks become stone). The structure detail panel also says this for geodes and mineshafts.
 

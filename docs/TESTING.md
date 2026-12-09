@@ -33,7 +33,7 @@ These need a real machine, a GPU, or a Minecraft client. They have not been perf
 - Pan and zoom quickly; the interface should stay responsive while tiles arrive.
 - Fly to Y -50 underground and confirm caves appear; check water lines up with sea level in an ocean.
 - Click the viewer (or right-click) and confirm the mouse is captured, look works, and Esc releases it. Check the same in a packaged build.
-- With Minecraft Java Edition installed, confirm the HUD names the installation and blocks show the game's textures; without it, confirm the HUD says Built-in textures.
+- Confirm the HUD says **Minecraft-like (built in)** and that grass, stone, sand and water show pixel-art textures with no Minecraft installation present. Then switch Settings → Block textures to WorldLens original and confirm the flat set returns.
 - Find an amethyst geode and a mineshaft in Structures, choose Fly there, and confirm the marker's depth stake leads to the generated feature underground. Confirm trees match the biome and the Trees toggle removes them.
 - Switch dimension three times in a row and confirm old chunks are disposed (GPU memory should not keep growing).
 
