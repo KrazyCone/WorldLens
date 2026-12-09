@@ -13,6 +13,15 @@ import type { PageProps } from './types';
 
 const DIM_LABEL: Record<Dimension, string> = { overworld: 'Overworld', nether: 'Nether', end: 'The End' };
 
+/**
+ * Zoom level, in screen pixels per block, at which the map opens the 3D view.
+ * 20 px per block is just past one full 16 px block texture, so the switch
+ * happens when the map has nothing more to show at that distance.
+ */
+const AUTO_3D_SCALE = 20;
+/** The map must zoom back out past this level before it can switch again. */
+const AUTO_3D_REARM_SCALE = 12;
+
 export function MapPage({ navigate }: PageProps) {
   const provider = activeProvider();
   const world = useApp((state) => state.world);
@@ -48,6 +57,9 @@ export function MapPage({ navigate }: PageProps) {
   const [jumpZ, setJumpZ] = useState('');
   const [panelWidth, setPanelWidth] = useState(layout.rightPanelWidth);
   const widthRef = useRef(layout.rightPanelWidth);
+  // Armed after the map has been seen at a normal zoom level. This stops the
+  // hand-off from firing on mount, on every redraw, or twice in a row.
+  const auto3DArmed = useRef(false);
 
   useEffect(() => {
     setPanelWidth(layout.rightPanelWidth);
@@ -98,8 +110,21 @@ export function MapPage({ navigate }: PageProps) {
     (view: MapViewport) => {
       setViewport(view);
       setCenter(Math.round(view.centerX), Math.round(view.centerZ));
+
+      // Seedcraft-style hand-off: zooming into block detail opens the 3D view
+      // at the same coordinates. Read the setting directly so this callback
+      // does not change identity when the toggle is flipped.
+      const { settings: currentSettings, toast } = useApp.getState();
+      if (!currentSettings.autoSwitchTo3D || view.scale < AUTO_3D_REARM_SCALE) {
+        auto3DArmed.current = true;
+        return;
+      }
+      if (view.scale < AUTO_3D_SCALE || !auto3DArmed.current) return;
+      auto3DArmed.current = false;
+      navigate('viewer');
+      toast('Zoomed in — opening the 3D view. You can turn this off in Settings.', 'info');
     },
-    [setCenter],
+    [navigate, setCenter],
   );
 
   const onHover = useCallback((info: HoverInfo | null) => setHover(info), []);

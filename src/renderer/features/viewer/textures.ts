@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { BlockTexturePayload } from '../../../shared/api';
+import type { TextureStyle } from '../../../shared/types';
 import { api } from '../../platform';
 import { BLOCK_DEFS, TINTED_TEXTURES } from './blocks';
-import { blockColor, type Rgb } from '../../world/blocks';
+import { blockColor } from '../../world/blocks';
+import { drawFallbackTile, TILE as TILE_SIZE } from './fallbackTextures';
 
-export const TILE_SIZE = 16;
 const COLUMNS = 32;
 
 export interface ViewerAtlas {
@@ -104,52 +105,14 @@ async function decodeAll(entries: RawTexture[]): Promise<Map<string, ImageBitmap
   return out;
 }
 
-function hashString(value: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i++) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-function fallbackTile(name: string): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = TILE_SIZE;
-  canvas.height = TILE_SIZE;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  // Tinted textures are baked grey so the biome tint shows through. Everything
-  // else uses the block's own palette colour.
-  const tinted = TINTED_TEXTURES.has(name);
-  const rgb: Rgb = tinted ? [232, 232, 232] : blockColor(name.replace(/^minecraft:/, ''));
-  const seed = hashString(name);
-  const image = ctx.createImageData(TILE_SIZE, TILE_SIZE);
-  for (let y = 0; y < TILE_SIZE; y++) {
-    for (let x = 0; x < TILE_SIZE; x++) {
-      const n = ((seed >>> ((x * 3 + y * 5) % 24)) ^ (x * 73856093) ^ (y * 19349663)) >>> 0;
-      const jitter = 0.82 + ((n % 1000) / 1000) * 0.3;
-      const edge = x === 0 || y === 0 || x === TILE_SIZE - 1 || y === TILE_SIZE - 1 ? 0.92 : 1;
-      const index = (y * TILE_SIZE + x) * 4;
-      image.data[index] = Math.max(0, Math.min(255, Math.round(rgb[0] * jitter * edge)));
-      image.data[index + 1] = Math.max(0, Math.min(255, Math.round(rgb[1] * jitter * edge)));
-      image.data[index + 2] = Math.max(0, Math.min(255, Math.round(rgb[2] * jitter * edge)));
-      image.data[index + 3] = 255;
-    }
-  }
-  ctx.putImageData(image, 0, 0);
-
-  if (name === 'grass_block_side') {
-    ctx.fillStyle = 'rgba(104, 168, 76, 0.9)';
-    ctx.fillRect(0, 0, TILE_SIZE, 4);
-  }
-  return canvas;
+function fallbackTile(name: string, style: TextureStyle): HTMLCanvasElement {
+  return drawFallbackTile(name, style, blockColor(name.replace(/^minecraft:/, '')), TINTED_TEXTURES.has(name));
 }
 
 function buildAtlas(
   raw: Map<string, ImageBitmap>,
   payload: BlockTexturePayload,
+  style: TextureStyle,
 ): ViewerAtlas {
   const names = new Set<string>();
   for (const name of raw.keys()) names.add(name);
@@ -195,7 +158,7 @@ function buildAtlas(
       ctx.drawImage(bitmap, 0, 0, frame, frame, x, y, TILE_SIZE, TILE_SIZE);
       drawn.add(name);
     } else if (!drawn.has(name)) {
-      ctx.drawImage(fallbackTile(name), x, y);
+      ctx.drawImage(fallbackTile(name, style), x, y);
     }
   });
 
@@ -236,7 +199,11 @@ function buildAtlas(
     columns: COLUMNS,
     rows,
     tileSize: TILE_SIZE,
-    label: payload.source ? payload.source.replace(/\s*\([^)]*\)$/, '') : 'Built-in textures',
+    label: payload.source
+      ? payload.source.replace(/\s*\([^)]*\)$/, '')
+      : style === 'minecraft'
+        ? 'Built-in Minecraft-style textures'
+        : 'WorldLens original textures',
     source: payload.source,
     exact: Boolean(payload.source),
     tileOf: resolve,
@@ -249,8 +216,11 @@ function buildAtlas(
   };
 }
 
-/** Load block textures from the user's Minecraft install, with a procedural fallback. */
-export async function loadViewerAtlas(version: string): Promise<ViewerAtlas> {
+/**
+ * Load block textures from the user's Minecraft install, with a generated
+ * fallback. `style` picks the generated art when a texture is missing.
+ */
+export async function loadViewerAtlas(version: string, style: TextureStyle = 'minecraft'): Promise<ViewerAtlas> {
   let payload: BlockTexturePayload = { source: null, textures: [] };
   try {
     payload = await api.loadBlockTextures(version);
@@ -260,7 +230,7 @@ export async function loadViewerAtlas(version: string): Promise<ViewerAtlas> {
 
   let raw = new Map<string, ImageBitmap>();
   if (payload.textures.length) raw = await decodeAll(payload.textures);
-  const atlas = buildAtlas(raw, payload);
+  const atlas = buildAtlas(raw, payload, style);
   for (const bitmap of raw.values()) bitmap.close();
   raw.clear();
   return atlas;

@@ -23,11 +23,10 @@ jobs:
           - os: windows-latest
             args: --win
             platform: win
+          # Both Mac architectures on one runner: they share one latest-mac.yml
+          # that lists both files, so the updater picks the right build.
           - os: macos-latest
-            args: --mac --arm64
-            platform: mac
-          - os: macos-15-intel
-            args: --mac --x64
+            args: --mac --arm64 --x64
             platform: mac
           - os: ubuntu-latest
             args: --linux

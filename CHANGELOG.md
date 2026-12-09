@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.5
+
+- Faster launch: each screen is loaded only when you open it, so the 3D code (the largest part of the bundle) no longer delays the first screen. The GPU query no longer blocks the interface, and every startup log line now shows the elapsed milliseconds.
+- Fixed yellow water in the 3D viewer. Water now uses Minecraft's blue water tint over the game texture, and a blue generated texture when no game installation is found.
+- New default block textures: a pixel-art set that matches Minecraft's look, covering grass, dirt, stone, ores, wood, leaves, nether and end blocks. Settings → Block textures switches back to the original WorldLens set. Game textures are still read from your own Minecraft installation when present; no game files are bundled.
+- The world map now opens the 3D viewer at the same spot when you zoom in to block detail. Settings → Map has the switch.
+- 3D Printing: block coordinates now centre the chunk grid, the default selection is 4 × 4 chunks, the size list shows Custom as soon as you paint a different shape, and the preview rebuilds immediately.
+- The Live Minecraft page now says Coming soon. The bridge and companion mod code stay in the app.
+- Fixed the updater error that said it could not get the zip: macOS builds now publish the ZIP that electron-updater downloads, and one Mac build publishes both arm64 and Intel files in a single latest-mac.yml.
+
+## 0.1.4
+
+- Startup logging no longer buffers. Every line is written to the log file at the moment it happens, starting with the first line of the main process, so a launch that hangs before the window opens still leaves a log that shows the failing step. Before this build, a hang before Electron was ready wrote no log at all.
+- If Electron does not become ready within 12 seconds, WorldLens shows a native error box with the last startup steps and the log path. That box also works when no window can be created.
+- A second launch while another copy is running shows the already-running message at once instead of waiting for start-up.
+- Startup error pages now list the last log lines, so the failing step is visible without opening the file.
+- The Minecraft folder scanner and the settings store are loaded after the window is on screen.
+- Added `WORLDLENS_DISABLE_GPU=1` to start with software rendering, and `scripts/mac-diagnose.sh` to collect a macOS launch report.
+
 ## 0.1.3
 
 - Changed startup so the window is created and shows a “Starting WorldLens…” page immediately after Electron is ready, before settings, the updater, companion bridge, protocol or texture reader load. This targets the macOS arm64 launch that bounced with no window: if a later step stalls, the watchdog shows an error page naming the startup log instead of leaving a blank, unresponsive app.

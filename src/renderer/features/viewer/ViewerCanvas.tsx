@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import type { Dimension, StructureMarker, Waypoint } from '../../../shared/types';
+import type { Dimension, StructureMarker, TextureStyle, Waypoint } from '../../../shared/types';
 import { STRUCTURES } from '../../../shared/structures';
 import { useApp } from '../../state/store';
 import { provider } from '../../world/provider';
@@ -52,6 +52,7 @@ interface ViewerApi {
   teleport: (x: number, y: number, z: number) => void;
   flyTo: (x: number, y: number, z: number) => void;
   setMode: (mode: CameraMode) => void;
+  setTextureStyle: (style: TextureStyle) => void;
   reset: () => void;
   rebuild: () => void;
   lock: () => void;
@@ -131,6 +132,7 @@ export function ViewerCanvas({
   });
   propsRef.current = { onCreateWaypoint, onSelectStructure, onStats, onModeChange, onTextureInfo, teleport };
   const settings = useApp((state) => state.settings);
+  const textureStyle = useApp((state) => state.settings.textureStyle);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const modeRef = useRef(mode);
@@ -217,8 +219,12 @@ export function ViewerCanvas({
       vertexColors: true,
       side: THREE.FrontSide,
     });
+    // Vanilla water textures are almost greyscale and get their colour from
+    // the biome water tint. White water over a sandy bed reads as yellow, so
+    // the real-texture case is tinted with the ocean water colour.
+    const WATER_TINT = 0x3f76e4;
     const waterMaterial = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
+      color: WATER_TINT,
       transparent: true,
       opacity: 0.72,
       depthWrite: false,
@@ -226,6 +232,8 @@ export function ViewerCanvas({
     });
 
     let atlas: ViewerAtlas | null = null;
+    let atlasStyle: TextureStyle | null = null;
+    let atlasToken = 0;
     let treesEnabled = trees;
     let geodes: StructureMarker[] = [];
     let mineshafts: StructureMarker[] = [];
@@ -585,6 +593,7 @@ export function ViewerCanvas({
       teleport: (x, y, z) => controls.setPosition(x, y, z),
       flyTo: (x, y, z) => controls.setNear(x, y, z),
       setMode: (nextMode) => controls.setMode(nextMode),
+      setTextureStyle: (style) => loadAtlas(style),
       reset: () => {
         controls.resetRequested = true;
       },
@@ -643,26 +652,45 @@ export function ViewerCanvas({
     refreshStructures(true);
     planChunks();
 
-    // Textures stream in after the first coloured frames, then every loaded
-    // chunk is rebuilt with UVs and the atlas material.
-    void loadViewerAtlas(world.version)
-      .then((loaded) => {
-        if (!alive) {
-          loaded.dispose();
-          return;
-        }
-        atlas = loaded;
-        solidMaterial.map = loaded.texture;
-        solidMaterial.alphaTest = 0.35;
-        solidMaterial.needsUpdate = true;
-        waterMaterial.map = loaded.texture;
-        waterMaterial.needsUpdate = true;
-        rebuildAll();
-        propsRef.current.onTextureInfo?.({ label: loaded.label, source: loaded.source });
-      })
-      .catch(() => {
-        if (alive) propsRef.current.onTextureInfo?.({ label: 'Built-in textures', source: null });
-      });
+    /** Point both materials at a freshly built atlas and repaint every chunk. */
+    function applyAtlas(loaded: ViewerAtlas) {
+      solidMaterial.map = loaded.texture;
+      solidMaterial.alphaTest = 0.35;
+      solidMaterial.needsUpdate = true;
+      waterMaterial.map = loaded.texture;
+      // Generated water art already carries its blue; tinting it again would
+      // make it nearly black.
+      waterMaterial.color.setHex(loaded.exact ? WATER_TINT : 0xffffff);
+      waterMaterial.needsUpdate = true;
+    }
+
+    /** Textures stream in after the first coloured frames, then every loaded
+     * chunk is rebuilt with UVs and the atlas material. */
+    function loadAtlas(style: TextureStyle, force = false) {
+      if (!force && style === atlasStyle) return;
+      atlasStyle = style;
+      const token = ++atlasToken;
+      void loadViewerAtlas(world.version, style)
+        .then((loaded) => {
+          if (!alive || token !== atlasToken) {
+            loaded.dispose();
+            return;
+          }
+          const previous = atlas;
+          atlas = loaded;
+          applyAtlas(loaded);
+          previous?.dispose();
+          rebuildAll();
+          propsRef.current.onTextureInfo?.({ label: loaded.label, source: loaded.source });
+        })
+        .catch(() => {
+          if (!alive || token !== atlasToken) return;
+          atlasStyle = null;
+          propsRef.current.onTextureInfo?.({ label: 'Built-in textures', source: null });
+        });
+    }
+
+    loadAtlas(settingsRef.current.textureStyle, true);
 
     let last = performance.now();
     let frames = 0;
@@ -793,6 +821,12 @@ export function ViewerCanvas({
   useEffect(() => {
     apiRef.current?.setWaypoints(waypoints);
   }, [waypoints]);
+
+  // Switching texture style in Settings repaints the open scene in place; the
+  // world, camera and loaded chunks stay where they are.
+  useEffect(() => {
+    apiRef.current?.setTextureStyle(textureStyle);
+  }, [textureStyle]);
 
   useEffect(() => {
     apiRef.current?.setCaves(caves);

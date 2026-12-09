@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImportedChunkSummary } from '../../../shared/types';
 import { Icon } from '../../components/Icon';
-import { Badge, Button, Field, KeyValue, NumberInput, Panel, ProgressBar, Select, Slider, Toggle } from '../../components/ui';
+import { Badge, Button, Field, KeyValue, NumberInput, Panel, ProgressBar, Select, Slider, TextInput, Toggle } from '../../components/ui';
 import type { ChunkTerrain } from '../../engine/client';
 import { exportMesh } from '../../features/print/exporters';
 import { meshVoxelWorld } from '../../features/print/mesher';
@@ -75,6 +75,39 @@ function defaultSelection(center: { cx: number; cz: number }, size = 2) {
   return list;
 }
 
+const GRID_SIZES = [8, 12, 16, 20, 24];
+
+/** Smallest drawn grid that still shows a selection of `side` chunks with a margin. */
+function fitGrid(side: number) {
+  return GRID_SIZES.find((value) => value >= side + 4) ?? GRID_SIZES[GRID_SIZES.length - 1];
+}
+
+/**
+ * The selection size that is shown in the size list. It is derived from the
+ * selected chunks, so painting one chunk by hand immediately reads "Custom".
+ */
+const PRESET_SIDES = [2, 4, 8, 16];
+
+function selectionPreset(selected: Set<string>, center: { cx: number; cz: number }): string {
+  // Only the sizes the list offers may be reported. A hand-painted 3 x 3 is
+  // Custom, not "3" (which the select would silently show as 2 x 2).
+  for (const side of PRESET_SIDES) {
+    if (selected.size !== side * side) continue;
+    const start = -Math.floor(side / 2);
+    let matches = true;
+    for (let dz = start; dz < start + side && matches; dz++) {
+      for (let dx = start; dx < start + side; dx++) {
+        if (!selected.has(`${center.cx + dx},${center.cz + dz}`)) {
+          matches = false;
+          break;
+        }
+      }
+    }
+    if (matches) return String(side);
+  }
+  return 'custom';
+}
+
 function biomeColumnPalette(name: string, topY: number): ColumnPalette {
   const kind = surfaceKindForBiome(name, topY);
   const surface = kind === 'grass' ? grassTint(name) : surfaceColor(kind);
@@ -107,13 +140,19 @@ export function PrintPage({ navigate }: PageProps) {
   const toast = useApp((state) => state.toast);
   const dimension = world.dimension;
 
-  const [gridCenter, setGridCenter] = useState(() => ({
-    cx: Math.floor(world.center.x / 16),
-    cz: Math.floor(world.center.z / 16),
-  }));
-  const [gridSize, setGridSize] = useState(12);
+  // The typed block coordinates are the model centre. The chunk grid, the
+  // selection and the preview all derive from them.
+  const [centreX, setCentreX] = useState(() => String(Math.round(world.center.x)));
+  const [centreZ, setCentreZ] = useState(() => String(Math.round(world.center.z)));
+  const lastCentre = useRef({ x: Math.round(world.center.x), z: Math.round(world.center.z) });
+  const [gridSize, setGridSize] = useState(8);
   const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(defaultSelection({ cx: Math.floor(world.center.x / 16), cz: Math.floor(world.center.z / 16) }).map((c) => `${c.cx},${c.cz}`)),
+    () =>
+      new Set(
+        defaultSelection({ cx: Math.floor(world.center.x / 16), cz: Math.floor(world.center.z / 16) }, 4).map(
+          (c) => `${c.cx},${c.cz}`,
+        ),
+      ),
   );
   const [chunks, setChunks] = useState<ChunkTerrain[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
@@ -160,6 +199,21 @@ export function PrintPage({ navigate }: PageProps) {
 
   const selectionKey = useMemo(() => selectedList.map((c) => `${c.cx},${c.cz}`).sort().join('|'), [selectedList]);
   const selectionDirty = chunks.length > 0 && selectionKey !== loadedKey;
+
+  // Parse the text fields without losing a half-typed minus sign or a cleared box.
+  const centreValue = (raw: string, previous: number) => {
+    const text = raw.trim();
+    if (!text || text === '-' || text === '+') return previous;
+    const value = Number(text);
+    return Number.isFinite(value) ? Math.trunc(value) : previous;
+  };
+  const centreXValue = centreValue(centreX, lastCentre.current.x);
+  const centreZValue = centreValue(centreZ, lastCentre.current.z);
+  const gridCenter = useMemo(
+    () => ({ cx: Math.floor(centreXValue / 16), cz: Math.floor(centreZValue / 16) }),
+    [centreXValue, centreZValue],
+  );
+  const presetValue = useMemo(() => selectionPreset(selected, gridCenter), [selected, gridCenter]);
 
   const approx = useMemo(() => {
     if (!selectedList.length) return { width: 16, depth: 16, height: Math.max(1, yMax - yMin + 1) };
@@ -363,9 +417,13 @@ export function PrintPage({ navigate }: PageProps) {
   useEffect(() => {
     if (autoLoadedRef.current === dimension) return;
     autoLoadedRef.current = dimension;
-    const center = { cx: Math.floor(world.center.x / 16), cz: Math.floor(world.center.z / 16) };
-    setGridCenter(center);
-    const list = defaultSelection(center);
+    const x = Math.round(world.center.x);
+    const z = Math.round(world.center.z);
+    setCentreX(String(x));
+    setCentreZ(String(z));
+    lastCentre.current = { x, z };
+    const center = { cx: Math.floor(x / 16), cz: Math.floor(z / 16) };
+    const list = defaultSelection(center, 4);
     setSelected(new Set(list.map((c) => `${c.cx},${c.cz}`)));
     void loadChunks(list);
     // Selection is reset only when the dimension changes.
@@ -373,14 +431,21 @@ export function PrintPage({ navigate }: PageProps) {
   }, [dimension]);
 
   useEffect(() => {
-    if (!chunks.length || chunks.length === 0) return;
-    const timer = setTimeout(() => {
-      void buildFrom(chunks, yMin, yMax);
-    }, 320);
-    return () => clearTimeout(timer);
-    // Rebuild when geometry inputs change.
+    if (!chunks.length) return;
+    // No timer: the preview follows every change at once. Rapid slider moves
+    // cancel each other through buildIdRef, so only the last build finishes.
+    void buildFrom(chunks, yMin, yMax);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chunks, yMin, yMax, baseMm, hollow, wallMm, colorMode, singleColor, autoScale, manualScale, buildScale]);
+
+  // Once a model is loaded, moving the selection loads the new chunks on its
+  // own so the preview keeps up without pressing Load again.
+  useEffect(() => {
+    if (!loadedKey || selectionKey === loadedKey) return;
+    const timer = window.setTimeout(() => void loadChunks(selectedList), 450);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionKey]);
 
   const paintChunk = (cx: number, cz: number, add: boolean) => {
     const key = `${cx},${cz}`;
@@ -405,6 +470,42 @@ export function PrintPage({ navigate }: PageProps) {
   const applyFullPreset = () => {
     setYMin(dataRange.min);
     setYMax(dataRange.max);
+  };
+
+  const commitCentre = (axis: 'x' | 'z', raw: string) => {
+    const x = axis === 'x' ? centreValue(raw, lastCentre.current.x) : centreXValue;
+    const z = axis === 'z' ? centreValue(raw, lastCentre.current.z) : centreZValue;
+    if (axis === 'x') setCentreX(raw);
+    else setCentreZ(raw);
+    lastCentre.current = { x, z };
+    const preset = selectionPreset(selected, gridCenter);
+    if (preset === 'custom') return;
+    const nextCenter = { cx: Math.floor(x / 16), cz: Math.floor(z / 16) };
+    setSelected(new Set(defaultSelection(nextCenter, Number(preset)).map((c) => `${c.cx},${c.cz}`)));
+  };
+
+  const centreOnMap = () => {
+    const x = Math.round(world.center.x);
+    const z = Math.round(world.center.z);
+    setCentreX(String(x));
+    setCentreZ(String(z));
+    lastCentre.current = { x, z };
+    const preset = selectionPreset(selected, gridCenter);
+    if (preset === 'custom') return;
+    const nextCenter = { cx: Math.floor(x / 16), cz: Math.floor(z / 16) };
+    setSelected(new Set(defaultSelection(nextCenter, Number(preset)).map((c) => `${c.cx},${c.cz}`)));
+  };
+
+  const choosePreset = (value: string) => {
+    if (value === 'custom') return;
+    const side = Number(value);
+    if (!Number.isInteger(side) || side < 2) return;
+    if (side * side > 256) {
+      toast('256 chunks is the maximum for one model.', 'warn');
+      return;
+    }
+    setSelected(new Set(defaultSelection(gridCenter, side).map((c) => `${c.cx},${c.cz}`)));
+    setGridSize((current) => (current >= side + 2 ? current : fitGrid(side)));
   };
 
   const handleExport = async () => {
@@ -489,35 +590,42 @@ export function PrintPage({ navigate }: PageProps) {
         <Panel title="Chunk selection" actions={<Badge tone={selectionDirty ? 'warn' : undefined}>{selected.size} chunks</Badge>}>
           <div className="grid" style={{ gap: 10 }}>
             <div className="row" style={{ gap: 6 }}>
-              <Field label="Centre chunk X" style={{ flex: 1 }}>
-                <NumberInput value={gridCenter.cx} onChange={(cx) => setGridCenter((current) => ({ ...current, cx }))} />
+              <Field label="Centre X (block)" style={{ flex: 1 }}>
+                <TextInput value={centreX} onChange={(value) => commitCentre('x', value)} mono />
               </Field>
-              <Field label="Z" style={{ flex: 1 }}>
-                <NumberInput value={gridCenter.cz} onChange={(cz) => setGridCenter((current) => ({ ...current, cz }))} />
+              <Field label="Centre Z (block)" style={{ flex: 1 }}>
+                <TextInput value={centreZ} onChange={(value) => commitCentre('z', value)} mono />
               </Field>
             </div>
+            <div className="hint">
+              Chunk {gridCenter.cx}, {gridCenter.cz} · blocks {gridCenter.cx * 16} to {gridCenter.cx * 16 + 15} on X and{' '}
+              {gridCenter.cz * 16} to {gridCenter.cz * 16 + 15} on Z. The grid centre follows the numbers you type.
+            </div>
+            <Field label="Selection size">
+              <Select
+                value={presetValue}
+                onChange={choosePreset}
+                options={[
+                  { value: '2', label: '2 × 2 chunks' },
+                  { value: '4', label: '4 × 4 chunks' },
+                  { value: '8', label: '8 × 8 chunks' },
+                  { value: '16', label: '16 × 16 chunks' },
+                  { value: 'custom', label: 'Custom' },
+                ]}
+              />
+            </Field>
             <div className="row">
               <Select
                 value={String(gridSize)}
                 onChange={(value) => setGridSize(Number(value))}
-                options={[8, 12, 16, 20, 24].map((value) => ({ value: String(value), label: `${value} × ${value} grid` }))}
+                options={GRID_SIZES.map((value) => ({ value: String(value), label: `${value} × ${value} grid` }))}
               />
-              <Button
-                size="sm"
-                icon="crosshair"
-                onClick={() => {
-                  const center = { cx: Math.floor(world.center.x / 16), cz: Math.floor(world.center.z / 16) };
-                  setGridCenter(center);
-                }}
-              >
+              <Button size="sm" icon="crosshair" onClick={centreOnMap}>
                 Map centre
               </Button>
             </div>
             <ChunkGrid center={gridCenter} size={gridSize} selected={selected} onPaint={paintChunk} disabled={loading} />
             <div className="row wrap" style={{ gap: 6 }}>
-              <Button size="sm" onClick={() => setSelected(new Set(defaultSelection(gridCenter, 2).map((c) => `${c.cx},${c.cz}`)))}>
-                2 × 2
-              </Button>
               <Button
                 size="sm"
                 onClick={() => {
@@ -562,7 +670,7 @@ export function PrintPage({ navigate }: PageProps) {
             {loading && <ProgressBar value={loadProgress} label="Generating terrain" />}
             {selectionDirty && !loading && (
               <div className="hint" style={{ color: 'var(--warning)' }}>
-                The selection changed. Load it to include the new chunks in the model.
+                Updating the model for the new selection…
               </div>
             )}
             {message && <div className="hint" style={{ color: 'var(--danger)' }}>{message}</div>}

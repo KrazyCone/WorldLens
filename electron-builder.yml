@@ -33,6 +33,10 @@ mac:
   target:
     - target: dmg
       arch: [arm64, x64]
+    # electron-updater on macOS downloads a ZIP, not the DMG. Without this
+    # target the updater reports that it cannot get the zip from the release.
+    - target: zip
+      arch: [arm64, x64]
   category: public.app-category.developer-tools
   artifactName: WorldLens-${version}-mac-${arch}.${ext}
 linux:

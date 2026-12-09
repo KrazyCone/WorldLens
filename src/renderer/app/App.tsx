@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { UpdateStatus } from '../../shared/types';
 import { Icon } from '../components/Icon';
 import { Tip, ToastHost, TooltipProvider } from '../components/ui';
@@ -7,13 +7,17 @@ import { useApp } from '../state/store';
 import { activateImportedWorld, activateSeedWorld, disposeProvider } from '../world/provider';
 import { DashboardPage } from './pages/DashboardPage';
 import { LivePage } from './pages/LivePage';
-import { MapPage } from './pages/MapPage';
-import { PrintPage } from './pages/PrintPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { StructuresPage } from './pages/StructuresPage';
-import { ViewerPage } from './pages/ViewerPage';
-import { WaypointsPage } from './pages/WaypointsPage';
-import { XrayPage } from './pages/XrayPage';
+
+// Every view except the dashboard is split into its own chunk. The 3D code
+// (three.js) is the largest part of the bundle and most launches never open
+// it, so loading it up front made the first screen wait for nothing.
+const MapPage = lazy(() => import('./pages/MapPage').then((module) => ({ default: module.MapPage })));
+const ViewerPage = lazy(() => import('./pages/ViewerPage').then((module) => ({ default: module.ViewerPage })));
+const XrayPage = lazy(() => import('./pages/XrayPage').then((module) => ({ default: module.XrayPage })));
+const StructuresPage = lazy(() => import('./pages/StructuresPage').then((module) => ({ default: module.StructuresPage })));
+const PrintPage = lazy(() => import('./pages/PrintPage').then((module) => ({ default: module.PrintPage })));
+const WaypointsPage = lazy(() => import('./pages/WaypointsPage').then((module) => ({ default: module.WaypointsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
 
 export type Route =
   | 'dashboard'
@@ -308,6 +312,14 @@ export function App() {
         </header>
 
         <main className="main">
+          <Suspense
+            fallback={
+              <div className="boot" style={{ height: '100%' }}>
+                <span className="spinner" />
+                <div>Opening view…</div>
+              </div>
+            }
+          >
           {update.state === 'available' || update.state === 'downloading' || update.state === 'ready' ? (
             <div className="update-bar">
               <Icon name="download" size={14} />
@@ -389,6 +401,7 @@ export function App() {
               </div>
             </div>
           )}
+          </Suspense>
         </main>
         <ToastHost toasts={toasts} onDismiss={dismissToast} />
       </div>

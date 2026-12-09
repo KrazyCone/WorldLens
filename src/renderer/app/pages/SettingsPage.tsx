@@ -147,6 +147,35 @@ export function SettingsPage(_props: PageProps) {
                 <Toggle checked={settings.showChunkGrid} onChange={(showChunkGrid) => patch({ showChunkGrid })} label="Show chunk grid by default" />
                 <Toggle checked={settings.showCoordinates} onChange={(showCoordinates) => patch({ showCoordinates })} label="Show coordinate readout" />
               </div>
+              <div className="grid" style={{ gap: 6 }}>
+                <Toggle
+                  checked={settings.autoSwitchTo3D}
+                  onChange={(autoSwitchTo3D) => patch({ autoSwitchTo3D })}
+                  label="Zoom into the 3D view"
+                />
+                <div className="hint">
+                  When you zoom the world map in to block detail, WorldLens opens the 3D viewer at the same spot, like
+                  walking into the world. Turn this off to stay on the 2D map at every zoom level.
+                </div>
+              </div>
+            </div>
+          </Panel>
+
+          <Panel title="Block textures" actions={<Badge tone="accent">{settings.textureStyle === 'minecraft' ? 'Minecraft-like' : 'WorldLens'}</Badge>}>
+            <div className="grid" style={{ gap: 10 }}>
+              <Segmented
+                value={settings.textureStyle}
+                onChange={(textureStyle) => patch({ textureStyle })}
+                options={[
+                  { value: 'minecraft', label: 'Minecraft-like' },
+                  { value: 'worldlens', label: 'WorldLens original' },
+                ]}
+              />
+              <div className="hint">
+                Minecraft-like uses the block textures from your own Minecraft installation when WorldLens can find one,
+                and a matching pixel-art set when it cannot. WorldLens original is the first flat texture set. No game
+                files are bundled with the app.
+              </div>
             </div>
           </Panel>
         </div>

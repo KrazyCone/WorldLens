@@ -5,17 +5,63 @@ import os from 'node:os';
 import path from 'node:path';
 import type { OpenFileOptions, SaveFileOptions } from '../shared/api';
 import type { Dimension, HardwareProfile, UpdateStatus, Waypoint } from '../shared/types';
-import { log, logFile, markLogReady, reportFatal } from './logging';
-import { discoverMinecraft, installCompanionMod, standardSearchPaths } from './minecraft';
-import { LocalStore } from './store';
+import { log, logFile, logTail, reportFatal } from './logging';
+import type { LocalStore } from './store';
 import type { LiveBridge } from './live';
 import type { UpdateService } from './updater';
 import type { WorldSession } from './world';
 
+// Write the first line before anything else can hang. This line is the proof
+// that the main process started, even if Electron never becomes ready and no
+// window ever opens. It needs no Electron API and writes synchronously.
+log('main process started', {
+  electron: process.versions.electron,
+  chrome: process.versions.chrome,
+  node: process.versions.node,
+  platform: process.platform,
+  arch: process.arch,
+  logFile: logFile(),
+});
+
+// Escape hatch for a graphics driver that stalls startup: start the binary with
+// WORLDLENS_DISABLE_GPU=1 to use software rendering.
+if (process.env.WORLDLENS_DISABLE_GPU === '1') {
+  log('hardware acceleration disabled by WORLDLENS_DISABLE_GPU');
+  app.disableHardwareAcceleration();
+}
+
 process.on('uncaughtException', (error) => reportFatal('WorldLens hit an unexpected error', error));
 process.on('unhandledRejection', (reason) => log('unhandled rejection', reason));
+
+// If Electron never reports ready, no window and no normal error path can run.
+// `dialog.showErrorBox` is allowed before ready, so this turns a silent hang
+// into a message the user can read and send back.
+const readyWatchdog = setTimeout(() => {
+  if (app.isReady()) return;
+  log('app ready did not fire within 12 seconds');
+  try {
+    dialog.showErrorBox(
+      'WorldLens could not start',
+      [
+        'Electron did not finish starting, so WorldLens could not open a window.',
+        '',
+        'Last startup steps:',
+        logTail(10),
+        '',
+        `Full log: ${logFile()}`,
+      ].join('\n'),
+    );
+  } catch (error) {
+    log('could not show the startup error box', error);
+  }
+}, 12000);
+readyWatchdog.unref();
+
 app.on('will-finish-launching', () => log('app will-finish-launching'));
-app.once('ready', () => log('app ready'));
+app.once('ready', () => {
+  clearTimeout(readyWatchdog);
+  log('app ready');
+});
 app.on('child-process-gone', (_event, details) => log('child process gone', details));
 // The preload runs on the startup splash too, before the rest of IPC is set up.
 // Answer its synchronous version request immediately or that renderer blocks.
@@ -46,6 +92,15 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const rendererDir = path.join(__dirname, '..', 'renderer');
+
+// The Minecraft folder scanner is only needed when the interface asks for it.
+// Keeping it off the launch path removes one more way for startup to stall.
+let minecraftModule: Promise<typeof import('./minecraft')> | null = null;
+function minecraft() {
+  minecraftModule ??= import('./minecraft');
+  return minecraftModule;
+}
+
 let window: BrowserWindow | null = null;
 let singleInstanceLocked = false;
 let store: LocalStore;
@@ -250,8 +305,8 @@ function registerIpc() {
     if (!session) return null;
     return session.volume(cx, cz, dimension);
   });
-  ipcMain.handle('minecraft:discover', () => discoverMinecraft());
-  ipcMain.handle('minecraft:install-mod', (_event, id: string) => installCompanionMod(id));
+  ipcMain.handle('minecraft:discover', async () => (await minecraft()).discoverMinecraft());
+  ipcMain.handle('minecraft:install-mod', async (_event, id: string) => (await minecraft()).installCompanionMod(id));
   ipcMain.handle('textures:load', async (_event, version?: string) => {
     // Load the texture reader (and its zip dependency) on demand. It must not
     // sit on the main-process startup path: a delay here means no window.
@@ -305,7 +360,7 @@ function registerIpc() {
     let selected = target;
     if (!selected) {
       if (!window) return null;
-      const installs = await discoverMinecraft();
+      const installs = await (await minecraft()).discoverMinecraft();
       const suggested = installs[0] ? path.join(installs[0].gameDir, 'XaeroWaypoints') : os.homedir();
       const result = await dialog.showOpenDialog(window, {
         title: 'Choose where to write Xaero waypoints',
@@ -329,7 +384,7 @@ function registerIpc() {
   ipcMain.handle('live:waypoints', async (_event, waypoints: Waypoint[]) => {
     await live.setWaypoints(waypoints);
   });
-  ipcMain.handle('system:paths', () => standardSearchPaths());
+  ipcMain.handle('system:paths', async () => (await minecraft()).standardSearchPaths());
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -364,6 +419,7 @@ function pageDocument(title: string, body: string, width: number) {
   h1{margin:0 0 10px;font-size:20px}
   p{margin:8px 0;color:#9aa7b4}
   code{display:inline-block;padding:2px 5px;border-radius:4px;background:#1a212a;color:#d7e2ec;word-break:break-all}
+  pre{margin:8px 0;padding:10px;border-radius:6px;background:#141b23;color:#c7d3de;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto}
   button{margin-top:18px;padding:8px 14px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font:inherit;cursor:pointer}
 </style></head>
 <body><main>${body}</main></body></html>`;
@@ -374,7 +430,9 @@ function showLoadFailure(win: BrowserWindow, summary: string) {
   const body = `
   <h1>WorldLens could not open its interface</h1>
   <p>${escapeHtml(summary)}</p>
-  <p>The startup log has the details:</p>
+  <p>The last startup steps were:</p>
+  <pre>${escapeHtml(logTail(12))}</pre>
+  <p>The full startup log is here:</p>
   <p><code>${escapeHtml(logFile())}</code></p>
   <button onclick="window.close()">Close WorldLens</button>`;
   const html = pageDocument('WorldLens could not start', body, 620);
@@ -498,7 +556,12 @@ function createWindow(loadInterfaceNow = true) {
     loadPendingInterface = openInterface;
     // Put something readable on screen before any startup work. A dark empty
     // window looks like a hang even when the main process is still healthy.
-    void win.loadURL(startupSplashUrl()).catch((error) => log('startup splash could not load', error));
+    void win.loadURL(startupSplashUrl()).catch((error: { errno?: number }) => {
+      // ERR_ABORTED means the interface replaced the splash, which is the
+      // normal path. Only a real failure deserves a log line.
+      if (error?.errno === -3) return;
+      log('startup splash could not load', error);
+    });
   }
 
   win.on('closed', () => {
@@ -514,16 +577,11 @@ async function start() {
   startupState = 'starting';
   try {
     log('startup', { userData: app.getPath('userData') });
-    store = new LocalStore(path.join(app.getPath('userData'), 'data'));
 
     // Show the window before loading state or starting any service. If a
     // startup step hangs, the window is still there and the watchdog can
     // explain the failure instead of leaving a bouncing, unresponsive app.
     log('creating shell window');
-    // Electron is ready now, and these lines are tiny. Flush them before the
-    // native window is created so a stalled window creation still leaves a
-    // log behind; nothing is written before app.whenReady().
-    markLogReady();
     createWindow(false);
     log('main starting', {
       version: app.getVersion(),
@@ -538,6 +596,9 @@ async function start() {
     });
     log('window created (shell)');
 
+    log('store loading');
+    const { LocalStore } = await import('./store');
+    store = new LocalStore(path.join(app.getPath('userData'), 'data'));
     await store.load().catch((error) => log('store could not be loaded', error));
     log('store loaded');
 
@@ -548,7 +609,7 @@ async function start() {
     updates = new UpdateService((status: UpdateStatus) => send('updates:status', status));
     live = new LiveBridge({
       dataDir: path.join(app.getPath('userData'), 'data'),
-      installations: () => discoverMinecraft(),
+      installations: async () => (await minecraft()).discoverMinecraft(),
       onStatus: (status) => send('live:state', status),
     });
 
@@ -586,7 +647,6 @@ async function start() {
   } catch (error) {
     startupState = 'failed';
     loadPendingInterface = null;
-    markLogReady();
     log('startup failed', error);
     reportFatal('WorldLens could not finish starting', error);
     if (!window) {
@@ -617,18 +677,18 @@ singleInstanceLocked = lock;
 log('single instance lock', lock);
 if (!lock) {
   // Do not exit silently: a hung first instance otherwise looks like a launch
-  // that produced no window at all.
+  // that produced no window at all. Show this at once instead of waiting for
+  // `ready`, which a stuck first instance can delay.
   log('another instance is already running');
-  app
-    .whenReady()
-    .then(() => {
-      dialog.showErrorBox(
-        'WorldLens is already running',
-        'A WorldLens process is already open. If you cannot see its window, quit it from Activity Monitor (or Task Manager) and open WorldLens again.',
-      );
-      app.quit();
-    })
-    .catch(() => app.quit());
+  try {
+    dialog.showErrorBox(
+      'WorldLens is already running',
+      'A WorldLens process is already open. If you cannot see its window, quit it from Activity Monitor (or Task Manager) and open WorldLens again.',
+    );
+  } catch (error) {
+    log('could not show the already-running dialog', error);
+  }
+  app.exit(0);
 } else {
   app.whenReady().then(() => void start());
   app.on('second-instance', () => {

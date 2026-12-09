@@ -27,6 +27,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceMotion: false,
   mapTileSize: 512,
   mapStyle: 'minecraft',
+  autoSwitchTo3D: true,
+  textureStyle: 'minecraft',
   showChunkGrid: false,
   showCoordinates: true,
   cameraSpeed: 1,
@@ -167,11 +169,10 @@ export const useApp = create<State>((set, get) => ({
   live: { connected: false, players: 0 },
 
   hydrate: async () => {
-    const [storedSettings, storedLayout, storedWaypoints, hardware] = await Promise.all([
+    const [storedSettings, storedLayout, storedWaypoints] = await Promise.all([
       api.storeGet('settings'),
       api.storeGet('layout'),
       api.storeGet('waypoints'),
-      api.hardware(),
     ]);
     const settings: AppSettings = {
       ...DEFAULT_SETTINGS,
@@ -189,11 +190,6 @@ export const useApp = create<State>((set, get) => ({
         ...((storedSettings as Partial<AppSettings> | null)?.shortcuts ?? {}),
       },
     };
-    if (!storedSettings) {
-      settings.performance.preset = hardware.recommendedPreset;
-      const scale: Record<PerformancePreset, number> = { low: 4, medium: 6, high: 8, ultra: 11 };
-      settings.performance.renderDistance = scale[hardware.recommendedPreset];
-    }
     const layout: LayoutState = {
       ...DEFAULT_LAYOUT,
       ...(storedLayout && typeof storedLayout === 'object' ? (storedLayout as Partial<LayoutState>) : {}),
@@ -209,7 +205,27 @@ export const useApp = create<State>((set, get) => ({
       hydrated: true,
       waypoints: Array.isArray(storedWaypoints) ? (storedWaypoints as Waypoint[]) : [],
     });
-    await get().refreshWorlds();
+    void get().refreshWorlds();
+    // The GPU query can take a second on macOS. It must not hold the first
+    // screen, so it runs after the interface is already marked hydrated and
+    // only sets the suggested preset for a brand-new profile.
+    void api
+      .hardware()
+      .then((hardware) => {
+        if (storedSettings) return;
+        const scale: Record<PerformancePreset, number> = { low: 4, medium: 6, high: 8, ultra: 11 };
+        set({
+          settings: {
+            ...get().settings,
+            performance: {
+              ...get().settings.performance,
+              preset: hardware.recommendedPreset,
+              renderDistance: scale[hardware.recommendedPreset],
+            },
+          },
+        });
+      })
+      .catch(() => {});
   },
 
   patchSettings: (patch) => {

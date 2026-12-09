@@ -8,13 +8,13 @@ It is built around real world generation rather than a lookalike. Biomes, struct
 
 - **Seed worlds** for Java Edition 1.7 through 1.21.11 and the newer 26.x releases. Biomes, spawn, slime chunks, structures, strongholds, mineshafts and ore candidates are generated from the seed and the selected version.
 - **World import** from a folder, a ZIP backup, or a modpack archive. WorldLens reads `level.dat` and Anvil region files, including the 1.18+ section format, and shows the real surface, blocks and biomes from the save.
-- **2D map** with biome and shaded-terrain styles, layer toggles, structure markers, slime chunks, chunk grid, waypoints, coordinates and a click inspector. Overworld, Nether and End are supported.
+- **2D map** with biome and shaded-terrain styles, layer toggles, structure markers, slime chunks, chunk grid, waypoints, coordinates and a click inspector. Overworld, Nether and End are supported. Zoom in to block detail and the map opens the 3D viewer at the same spot; Settings → Map turns this off.
 - **3D viewer** that builds a real voxel mesh from the game's solid/air volume at block resolution: mountains, water volumes, caves, overhangs, trees, amethyst geodes and mineshafts, biome-tinted block textures, pointer-lock mouse look, and free-fly and orbit cameras with chunk streaming.
-- **Real block textures** loaded at runtime from the user's own Minecraft Java Edition installation (`assets/indexes` and `assets/objects`, with the version JAR as a fallback). No Mojang textures are bundled or redistributed; when no installation is found, WorldLens draws built-in approximations and labels them in the HUD.
+- **Minecraft-like block textures** by default: real textures are loaded at runtime from the user's own Minecraft Java Edition installation (`assets/indexes` and `assets/objects`, with the version JAR as a fallback), and a matching pixel-art set is generated when no installation is found. Settings → Block textures switches back to the original WorldLens set. No Mojang textures are bundled or redistributed, and the HUD always names the source it used.
 - **X-ray and ore finder** with Y and distance filters. Seed results are marked predicted; imported results are marked verified because they come from real blocks.
 - **Structures** search with filters, a minimap, expected loot tables, and one-click waypoints or map/viewer jumps.
 - **Waypoints** with names, colours, icons, descriptions and visibility. Xaero's Minimap waypoint files can be imported and exported.
-- **3D printing** with chunk selection, Y range, flat base, hollowing, bed fitting, model splitting, and STL, 3MF, OBJ and GLB export. Every model is checked for closed, manifold geometry before export is offered.
+- **3D printing** with chunk selection, Y range, flat base, hollowing, bed fitting, model splitting, and STL, 3MF, OBJ and GLB export. Block coordinates centre the chunk grid, the selection defaults to 4 × 4 chunks and the preview follows every change. Every model is checked for closed, manifold geometry before export is offered.
 - **Live Minecraft** connection through a local, token-protected WebSocket bridge and the companion mod source in [`mod/`](mod/README.md).
 - Dark and light themes, an adjustable accent colour, performance presets and saved layout settings.
 
@@ -37,14 +37,29 @@ Windows SmartScreen will show a warning until releases are signed with a trusted
 If WorldLens starts but no window appears:
 
 1. Quit every running copy first (Activity Monitor → WorldLens → Quit), then open it once.
-2. Since 0.1.3 a “Starting WorldLens…” window should appear immediately. If it stays on that page, read the startup log at `~/Library/Logs/WorldLens/main.log`. It records each startup step (shell window, settings, services, interface), renderer crashes and page-load errors.
+2. Since 0.1.4 every startup line is written to `~/Library/Logs/WorldLens/main.log` at the moment it happens, so the file exists even when the app hangs before it can open a window. If Electron itself does not finish starting, WorldLens shows a native error box after about 12 seconds with the last logged steps.
 3. You can see the same messages live by starting the app from Terminal:
 
    ```sh
    /Applications/WorldLens.app/Contents/MacOS/WorldLens
    ```
 
-4. macOS 26 can keep a launch block on one particular copy of an app. If the Dock icon keeps bouncing, no window appears and the log file is never created, copy the app to a new location and open that copy:
+4. If the log stops at a particular line, or the error box appears, collect a report and send `~/Desktop/WorldLens-report.txt`:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/KrazyCone/WorldLens/main/scripts/mac-diagnose.sh -o ~/Desktop/wl-diagnose.sh
+   bash ~/Desktop/wl-diagnose.sh
+   ```
+
+   The report records the app version, code signature, Gatekeeper result, quarantine flags, startup log, crash reports, the macOS log for WorldLens, and 25 seconds of a direct launch. The script opens WorldLens once and closes it again.
+
+5. Rule out a graphics driver stall with software rendering:
+
+   ```sh
+   WORLDLENS_DISABLE_GPU=1 /Applications/WorldLens.app/Contents/MacOS/WorldLens
+   ```
+
+6. macOS can keep a launch block on one particular copy of an app. If the Dock icon keeps bouncing, no window appears and the log file is not created at all, copy the app to a new location and open that copy:
 
    ```sh
    cp -R /Applications/WorldLens.app ~/Desktop/WorldLens.app
@@ -116,7 +131,7 @@ Installers are written to `release/`. The updater reads GitHub Releases, so pack
 
 ## Tests
 
-`npm test` runs 56 tests with no network or game client:
+`npm test` runs 59 tests with no network or game client:
 
 - known seed-262 vectors from the generator, including the mushroom-fields biome at the origin, the village at 192,208, spawn, strongholds and block terrain
 - a synthetic Anvil save (level.dat plus region file) covering surface blocks, biomes, volumes, structure starts and missing chunks

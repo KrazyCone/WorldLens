@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = {
+  appReady: true,
+  dialogs: [] as string[],
   readyResolve: null as null | (() => void),
   storeResolve: null as null | (() => void),
   storeLoads: 0,
@@ -23,10 +25,11 @@ vi.mock('electron', async () => {
     getPath: (name: string) => (name === 'logs' ? '/tmp/worldlens-test-logs' : '/tmp/worldlens-test-user'),
     setAppLogsPath: vi.fn(),
     isPackaged: false,
-    isReady: () => true,
+    isReady: () => state.appReady,
     getGPUInfo: vi.fn(async () => ({ gpuDevice: [] })),
     requestSingleInstanceLock: () => true,
     quit: vi.fn(),
+    exit: vi.fn(),
     whenReady: () => new Promise<void>((resolve) => { state.readyResolve = resolve; }),
   });
 
@@ -77,7 +80,7 @@ vi.mock('electron', async () => {
     app,
     BrowserWindow: FakeWindow,
     dialog: {
-      showErrorBox: vi.fn(),
+      showErrorBox: vi.fn((title: string) => state.dialogs.push(title)),
       showOpenDialog: vi.fn(),
       showSaveDialog: vi.fn(),
       showMessageBox: vi.fn(),
@@ -95,7 +98,7 @@ vi.mock('electron', async () => {
 vi.mock('./logging', () => ({
   log: vi.fn(),
   logFile: () => '/tmp/worldlens-test-logs/main.log',
-  markLogReady: vi.fn(),
+  logTail: () => 'test tail',
   reportFatal: vi.fn(),
 }));
 
@@ -174,6 +177,8 @@ describe('desktop startup', () => {
 
   beforeEach(async () => {
     vi.resetModules();
+    state.appReady = true;
+    state.dialogs.length = 0;
     state.readyResolve = null;
     state.storeResolve = null;
     state.storeLoads = 0;
@@ -244,5 +249,25 @@ describe('desktop startup', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(state.loadUrls.filter((url) => url.startsWith('app:'))).toHaveLength(0);
     expect(state.loadUrls.at(-1)).toMatch(/^data:text\/html/);
+  });
+});
+
+describe('startup before Electron is ready', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    state.appReady = true;
+  });
+
+  it('shows a native error box when Electron never becomes ready', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    state.appReady = false;
+    state.dialogs.length = 0;
+    state.windows.length = 0;
+    state.readyResolve = null;
+    await import('./index');
+    expect(state.dialogs).toHaveLength(0);
+    vi.advanceTimersByTime(12_500);
+    expect(state.dialogs).toEqual(['WorldLens could not start']);
   });
 });
