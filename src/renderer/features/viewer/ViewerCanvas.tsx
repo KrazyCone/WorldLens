@@ -670,7 +670,7 @@ export function ViewerCanvas({
       if (!force && style === atlasStyle) return;
       atlasStyle = style;
       const token = ++atlasToken;
-      void loadViewerAtlas(world.version, style)
+      void loadViewerAtlas(style)
         .then((loaded) => {
           if (!alive || token !== atlasToken) {
             loaded.dispose();

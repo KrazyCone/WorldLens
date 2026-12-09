@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0
+
+- Block textures now ship inside WorldLens. The 3D viewer uses a 16×16 pixel-art pack (Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by XSSheep, CC BY 4.0), so it keeps the Minecraft look with no Minecraft installation. Settings → Block textures still switches back to the original WorldLens art.
+- Version reset: this build is 0.1.0. All older GitHub releases were removed.
+
 ## 0.1.5
 
 - Faster launch: each screen is loaded only when you open it, so the 3D code (the largest part of the bundle) no longer delays the first screen. The GPU query no longer blocks the interface, and every startup log line now shows the elapsed milliseconds.

@@ -1,10 +1,9 @@
 import * as THREE from 'three';
-import type { BlockTexturePayload } from '../../../shared/api';
 import type { TextureStyle } from '../../../shared/types';
-import { api } from '../../platform';
 import { BLOCK_DEFS, TINTED_TEXTURES } from './blocks';
 import { blockColor } from '../../world/blocks';
 import { drawFallbackTile, TILE as TILE_SIZE } from './fallbackTextures';
+import { BUNDLED_TEXTURES_CREDIT, loadBundledTextures } from './bundledTextures';
 
 const COLUMNS = 32;
 
@@ -64,60 +63,21 @@ const LEGACY_ALIASES: Record<string, string[]> = {
   lava_still: ['lava_still'],
 };
 
-interface RawTexture {
-  name: string;
-  data: string;
-}
-
-function decodeBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-async function decodeTexture(entry: RawTexture): Promise<{ name: string; bitmap: ImageBitmap | null }> {
-  try {
-    const bytes = decodeBase64(entry.data);
-    const buffer = new ArrayBuffer(bytes.length);
-    new Uint8Array(buffer).set(bytes);
-    const blob = new Blob([buffer], { type: 'image/png' });
-    const bitmap = await createImageBitmap(blob);
-    return { name: entry.name, bitmap };
-  } catch {
-    return { name: entry.name, bitmap: null };
-  }
-}
-
-/** Decode images in small batches instead of opening a thousand at once. */
-async function decodeAll(entries: RawTexture[]): Promise<Map<string, ImageBitmap>> {
-  const out = new Map<string, ImageBitmap>();
-  let cursor = 0;
-  const worker = async () => {
-    for (;;) {
-      const index = cursor++;
-      if (index >= entries.length) return;
-      const decoded = await decodeTexture(entries[index]);
-      if (decoded.bitmap) out.set(decoded.name.toLowerCase(), decoded.bitmap);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(24, entries.length) }, worker));
-  return out;
-}
-
 function fallbackTile(name: string, style: TextureStyle): HTMLCanvasElement {
   return drawFallbackTile(name, style, blockColor(name.replace(/^minecraft:/, '')), TINTED_TEXTURES.has(name));
 }
 
 function buildAtlas(
   raw: Map<string, ImageBitmap>,
-  payload: BlockTexturePayload,
   style: TextureStyle,
+  label: string,
+  source: string | null,
+  exact: boolean,
 ): ViewerAtlas {
   const names = new Set<string>();
   for (const name of raw.keys()) names.add(name);
   // Make sure every texture the block catalogue can ask for exists, even when
-  // the installed assets are incomplete or an older naming scheme is in use.
+  // the bundled pack is incomplete or an older naming scheme is in use.
   for (const def of BLOCK_DEFS) {
     for (const name of [def.textures.top, def.textures.side, def.textures.bottom]) {
       if (name) names.add(name);
@@ -199,13 +159,9 @@ function buildAtlas(
     columns: COLUMNS,
     rows,
     tileSize: TILE_SIZE,
-    label: payload.source
-      ? payload.source.replace(/\s*\([^)]*\)$/, '')
-      : style === 'minecraft'
-        ? 'Built-in Minecraft-style textures'
-        : 'WorldLens original textures',
-    source: payload.source,
-    exact: Boolean(payload.source),
+    label,
+    source,
+    exact,
     tileOf: resolve,
     has: (name) => resolve(name) != null,
     uv: (name) => {
@@ -217,20 +173,23 @@ function buildAtlas(
 }
 
 /**
- * Load block textures from the user's Minecraft install, with a generated
- * fallback. `style` picks the generated art when a texture is missing.
+ * Build the block atlas. `minecraft` uses the texture pack that ships inside
+ * the app, so no Minecraft installation is needed; `worldlens` uses the
+ * original flat art. Missing tiles are painted from code in both styles.
  */
-export async function loadViewerAtlas(version: string, style: TextureStyle = 'minecraft'): Promise<ViewerAtlas> {
-  let payload: BlockTexturePayload = { source: null, textures: [] };
-  try {
-    payload = await api.loadBlockTextures(version);
-  } catch {
-    payload = { source: null, textures: [] };
+export async function loadViewerAtlas(style: TextureStyle = 'minecraft'): Promise<ViewerAtlas> {
+  if (style === 'worldlens') {
+    return buildAtlas(new Map(), style, 'WorldLens original textures', null, false);
   }
 
-  let raw = new Map<string, ImageBitmap>();
-  if (payload.textures.length) raw = await decodeAll(payload.textures);
-  const atlas = buildAtlas(raw, payload, style);
+  const raw = await loadBundledTextures();
+  const atlas = buildAtlas(
+    raw,
+    style,
+    'Minecraft-like (built in)',
+    BUNDLED_TEXTURES_CREDIT,
+    raw.size > 0,
+  );
   for (const bitmap of raw.values()) bitmap.close();
   raw.clear();
   return atlas;

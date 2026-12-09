@@ -172,9 +172,9 @@ export function SettingsPage(_props: PageProps) {
                 ]}
               />
               <div className="hint">
-                Minecraft-like uses the block textures from your own Minecraft installation when WorldLens can find one,
-                and a matching pixel-art set when it cannot. WorldLens original is the first flat texture set. No game
-                files are bundled with the app.
+                Minecraft-like uses a pixel-art texture pack that ships inside WorldLens, so it works without a
+                Minecraft installation. It is Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by
+                XSSheep (CC BY 4.0). WorldLens original is the first flat texture set.
               </div>
             </div>
           </Panel>

@@ -173,8 +173,8 @@ export function ViewerPage({ navigate }: PageProps) {
             <Badge
               title={
                 textureInfo?.source
-                  ? `Block textures loaded from ${textureInfo.source}. WorldLens reads them from your own Minecraft files and does not redistribute them.`
-                  : 'Using built-in approximate textures. Install Minecraft Java Edition to load the real block textures.'
+                  ? `Block textures: ${textureInfo.source}. They ship inside WorldLens, so Minecraft does not need to be installed.`
+                  : 'Using the built-in generated textures for this style.'
               }
             >
               {textureInfo ? textureInfo.label : 'Textures…'}
