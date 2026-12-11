@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "worldlens",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "name": "WorldLens Companion",
   "description": "Sends client-visible world and player state to the WorldLens desktop app over a local, token-protected bridge.",
   "authors": ["WorldLens"],

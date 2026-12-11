@@ -118,6 +118,50 @@ describe('terrain assembly', () => {
     expect(report.blocks).toBe(768);
   });
 
+  it('keeps every block in the selection: ore, cave void and water', () => {
+    // One chunk, surface at Y 4. Column 0,0 holds an ore block at Y 1 and a
+    // cave void at Y 3. Column 5,5 is open water from Y 4 to the sea floor.
+    const minY = 0;
+    const height = 10;
+    const solid = new Uint8Array(256 * height);
+    const surface = new Int32Array(256).fill(4);
+    const biomes = new Int32Array(256).fill(1);
+    const column = (x: number, z: number) => (x * 16 + z) * height;
+    solid[column(0, 0) + 1] = 1; // ore / underground block
+    solid[column(0, 0) + 9] = 1; // above the selected Y range
+    solid[column(9, 9) + 1] = 1; // underground wall
+    const chunk: ChunkTerrain = {
+      cx: 0,
+      cz: 0,
+      dimension: 'overworld',
+      minY,
+      height,
+      solid,
+      surface,
+      biomes,
+    };
+    const world = buildVoxelWorld({
+      chunks: [chunk],
+      unitsPerBlock: 1,
+      yMin: 0,
+      yMax: 7,
+      baseVoxels: 0,
+      hollow: false,
+      wallVoxels: 1,
+      baseColor: [80, 80, 80],
+      columnPalette: () => ({ surface: [96, 158, 58], soil: [134, 96, 67], stone: [125, 125, 125] }),
+    });
+    const at = (x: number, y: number, z: number) =>
+      world.solid[(y - world.minY) * world.width * world.depth + x * world.depth + z];
+    expect(world.height).toBe(8);
+    expect(at(0, 1, 0)).toBe(1); // ore is included
+    expect(at(0, 3, 0)).toBe(0); // the cave void stays empty
+    expect(at(5, 6, 5)).toBe(1); // water is a printable solid volume
+    expect(at(9, 1, 9)).toBe(1); // underground wall, not just the surface
+    expect(at(0, 8, 0)).toBeUndefined(); // nothing above yMax is written
+    expect(world.palette.length).toBeGreaterThanOrEqual(2); // water gets a colour
+  });
+
   it('scales and splits against the printer bed', () => {
     const plan = planSplit({ width: 200, depth: 50, height: 40 }, 2, { x: 200, y: 200, z: 200 });
     expect(plan.nx).toBe(3);

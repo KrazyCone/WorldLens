@@ -23,7 +23,7 @@ Mod to app, every 500 ms while a world is loaded:
 ```json
 {
   "type": "state",
-  "modVersion": "0.1.0",
+  "modVersion": "0.1.1",
   "player": {
     "name": "Player", "uuid": "...", "x": 120.5, "y": 71, "z": -340.2,
     "yaw": 90, "pitch": 12, "health": 20, "dimension": "minecraft:overworld"
@@ -45,7 +45,25 @@ App to mod on connect and when waypoints change:
 { "type": "waypoints", "waypoints": [{ "name": "...", "dimension": "overworld", "x": 0, "y": 64, "z": 0 }] }
 ```
 
-The mod stores received waypoints in memory and exposes them through `WorldLensCompanion.syncedWaypoints()`. In-game display of synced waypoints is not implemented yet.
+To request verified blocks, the app sends chunk coordinates. The mod answers with one chunk per client tick, and only if that chunk is already loaded:
+
+```json
+{ "type": "chunk_request", "chunks": [{ "cx": -34, "cz": -27 }] }
+```
+
+```json
+{
+  "type": "chunk",
+  "chunk": {
+    "dimension": "overworld", "cx": -34, "cz": -27,
+    "minY": -64, "height": 384,
+    "palette": ["minecraft:air", "minecraft:stone", "minecraft:water"],
+    "rle": "base64 run-length bytes, two bytes per run (palette index, count), column-major, bottom to top"
+  }
+}
+```
+
+One full chunk is about 98k block states; the run-length stream is normally well under the 4 MB message limit. The app validates the expected length before it replaces a generated chunk. The mod stores received waypoints in memory and exposes them through `WorldLensCompanion.syncedWaypoints()`. In-game display of synced waypoints is not implemented yet.
 
 What the mod cannot send: other players' inventories, server-side data, or anything the client does not receive. The seed is only available in singleplayer through the integrated server; on a server it is omitted.
 
@@ -58,7 +76,7 @@ Each loader is its own Gradle project so the three different toolchains do not f
 ```bash
 cd mod/fabric
 gradle build
-# mod/fabric/build/libs/worldlens-companion-fabric-0.1.0.jar
+# mod/fabric/build/libs/worldlens-companion-fabric-0.1.1.jar
 ```
 
 **NeoForge 1.21.1** (JDK 21):

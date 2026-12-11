@@ -10,12 +10,16 @@ It is built around real world generation rather than a lookalike. Biomes, struct
 - **World import** from a folder, a ZIP backup, or a modpack archive. WorldLens reads `level.dat` and Anvil region files, including the 1.18+ section format, and shows the real surface, blocks and biomes from the save.
 - **2D map** with biome and shaded-terrain styles, layer toggles, structure markers, slime chunks, chunk grid, waypoints, coordinates and a click inspector. Overworld, Nether and End are supported. Zoom in to block detail and the map opens the 3D viewer at the same spot; Settings → Map turns this off.
 - **3D viewer** that builds a real voxel mesh from the game's solid/air volume at block resolution: mountains, water volumes, caves, overhangs, trees, amethyst geodes and mineshafts, biome-tinted block textures, pointer-lock mouse look, and free-fly and orbit cameras with chunk streaming.
+- **Distant terrain (LOD)** past the loaded chunks for seed worlds: 8-block cells near the player, 16-block cells farther out, 512-block tiles with skirts and a 600 ms fade, water at sea level, and an adjustable 512–4096 block reach. Caves remain in the full-detail chunks. Flight is Space to rise and Left Control to descend.
+- **Independent display settings.** Terrain, block-cursor, structure, biome, waypoint and player labels each have their own saved switch. The 2D map and 3D viewer also keep separate per-structure-type visibility lists, with Show all and Hide all; changing one never hides the other. These filters do not throw away cached data.
 - **Minecraft-like block textures** by default: a 16×16 pixel-art pack ships inside WorldLens, so the 3D view needs no Minecraft installation. It is Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by XSSheep, used under CC BY 4.0 (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Settings → Block textures switches to the original WorldLens set, and any missing tile is drawn from code.
-- **X-ray and ore finder** with Y and distance filters. Seed results are marked predicted; imported results are marked verified because they come from real blocks.
+- **X-ray and ore finder** with Y and distance filters. Seed results are marked predicted; imported results and chunks received from the companion mod are marked verified because they come from real blocks.
+- **Nether portal calculator** with two-way 8:1 conversion, negative-coordinate rounding, the exact fractional target, the 257 × 257 search cube, recommended whole-block coordinates, a diagram and an explanation of existing-portal priority.
 - **Structures** search with filters, a minimap, expected loot tables, and one-click waypoints or map/viewer jumps.
-- **Waypoints** with names, colours, icons, descriptions and visibility. Xaero's Minimap waypoint files can be imported and exported.
-- **3D printing** with chunk selection, Y range, flat base, hollowing, bed fitting, model splitting, and STL, 3MF, OBJ and GLB export. Block coordinates centre the chunk grid, the selection defaults to 4 × 4 chunks and the preview follows every change. Every model is checked for closed, manifold geometry before export is offered.
-- **Live Minecraft** connection through a local, token-protected WebSocket bridge and the companion mod source in [`mod/`](mod/README.md).
+- **Waypoints** with names, colours, icons, descriptions and visibility. Xaero's waypoint files can be imported, exported and watched read-only every 30 seconds; names, coordinates, dimensions and colours are kept and repeated scans do not create duplicates.
+- **3D printing** with chunk selection, Y range, flat base, hollowing, bed fitting, model splitting, and STL, 3MF, OBJ and GLB export. The page shows its source world, seed, dimension and verified chunks, follows the world open in Minecraft when the companion is connected, and starts at the full world height so caves, water and the whole selected volume are included. Imported saves and live chunks keep their real blocks, including ores and buildings; seed-world models use generated terrain and material colours without synthesized trees, structures or ore identity, and missing chunks are reported. Block coordinates centre the chunk grid, the selection defaults to 4 × 4 chunks and the preview follows every change. Every model is checked for closed, manifold geometry before export is offered.
+- **Live Minecraft** connection through a local, token-protected WebSocket bridge and the companion mod source in [`mod/`](mod/README.md). The mod can stream the block palette of requested chunks; the viewer marks those chunks verified and never lets generated terrain replace them.
+- **Map caching and fast cursor details.** Map tiles, structure scans, ore results and the camera survive tab switches. Cursor coordinates appear at once and biome/height come from a cached chunk column. Zooming to one block per pixel performs a short dive and opens the 3D viewer at the same place, without regenerating the world.
 - Dark and light themes, an adjustable accent colour, performance presets and saved layout settings.
 
 ## Install
@@ -81,6 +85,14 @@ More detail, including keyboard controls and the live setup, is in [`docs/USER_G
 
 These are known gaps, not hidden behaviour:
 
+- **Distant LOD is untextured.** Simplified cells are flat biome-coloured surfaces with slope shading, not tiled Minecraft block textures. They preserve the shape and colour of the landscape but not its block detail. Distant terrain exists for seed worlds; imported saves stop at their explored chunks.
+- **Seed-world printing cannot invent feature blocks.** The generator gives a solid/air volume and biome colours, not block identities for ores, trees or structures. A seed model therefore has correct terrain shape, caves, water and lava, but its material colours are the terrain palette rather than every real block. Imported saves and verified live chunks do contain the saved palette. This is the remaining gap behind the “every block” printing goal for seed worlds.
+- **Block models and rotations are not rendered.** Every block is a full cube with the correct face textures where the atlas has them. Stairs, slabs, fences, doors, plants and modded block models are not reproduced, and block transparency is limited to the existing cutout handling. Modded textures are not loaded from mod JARs.
+- **The live verified-chunk path is not tested against a running game.** The companion mod source in `mod/` was extended for 0.1.1 but cannot be compiled or run in this repository's environment, and no mod JAR is published. The desktop side is type-checked and unit-tested; a real Fabric/NeoForge/Forge session is still required.
+- **The map cache is per session, not permanent.** Tiles, structure scans, ore hits and the map camera survive tab switches and are shared across the map view, but restarting WorldLens rebuilds them from the seed or save. Verified Minecraft chunks, settings, worlds and waypoints are stored on disk.
+- **The 2D-to-3D hand-off is an animation, not one shared camera.** The map dives toward its centre and the viewer opens at the same coordinates; the viewer then streams its own chunks. It does not keep the map's WebGL scene alive or morph a perspective camera out of it.
+- **Xaero automatic sync runs while the Waypoints page is open.** WorldLens checks every 30 seconds on that page. Opening the page also syncs once, so changes made elsewhere are picked up then. Files are only read.
+
 - **Bedrock Edition** world generation and world import are not implemented. Bedrock folders are detected and reported instead of being opened incorrectly.
 - **Modded world generation** is not implementable without running the mods' own generators. Imported modded saves show unknown blocks by their registry names; seed generation only covers vanilla generation.
 - **Ore positions from a seed are predictions** from Minecraft's ore placement code, not a scan of a save. The UI labels them as predicted.
@@ -131,15 +143,15 @@ Installers are written to `release/`. The updater reads GitHub Releases, so pack
 
 ## Tests
 
-`npm test` runs 59 tests with no network or game client:
+`npm test` runs 106 tests with no network or game client:
 
 - known seed-262 vectors from the generator, including the mushroom-fields biome at the origin, the village at 192,208, spawn, strongholds and block terrain
 - a synthetic Anvil save (level.dat plus region file) covering surface blocks, biomes, volumes, structure starts and missing chunks
 - the 3D mesher and print exporters, including water volumes, upright side textures, trees, geodes, mineshafts, manifold checks, STL/3MF/OBJ/GLB output and model splitting
 - block-name mapping from modern and legacy saves
 - the texture loader against a synthetic Minecraft assets folder
-- Xaero export/import round-trips
-- engine terrain meshing in the viewer
+- Xaero export/import round-trips and duplicate-free synchronization
+- engine terrain meshing in the viewer, distant LOD geometry, verified-chunk decoding, portal maths and print world selection
 
 See [`docs/TESTING.md`](docs/TESTING.md) for manual checks and what still needs a real Minecraft client or GPU.
 

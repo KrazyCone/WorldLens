@@ -417,6 +417,19 @@ function registerIpc() {
   ipcMain.handle('live:waypoints', async (_event, waypoints: Waypoint[]) => {
     await live?.setWaypoints(waypoints);
   });
+  ipcMain.handle('live:chunk', async (_event, cx: number, cz: number, dimension: Dimension) =>
+    live?.getChunk(cx, cz, dimension) ?? null,
+  );
+  ipcMain.handle(
+    'live:request-chunks',
+    async (_event, dimension: Dimension, chunks: { cx: number; cz: number }[]) => {
+      live?.requestChunks(dimension, Array.isArray(chunks) ? chunks : []);
+    },
+  );
+  ipcMain.handle('xaero:sync', async (_event, target?: string) => {
+    const { syncXaero } = await import('./xaero');
+    return syncXaero(target ? [target] : undefined);
+  });
   ipcMain.handle('system:paths', async () => (await minecraft()).standardSearchPaths());
 }
 

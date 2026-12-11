@@ -25,7 +25,7 @@ Imported worlds list the structure starts saved in their region files. WorldLens
 
 Seed-based ores are generation candidates. Vanilla ore placement has been part of the generator since 1.13, but two things are not simulated: whether a candidate block was replaced by later features, and air-exposure rules. Treat predicted positions as strong candidates, not guarantees.
 
-Imported worlds are scanned block by block, so those hits are exact.
+Imported worlds are scanned block by block, so those hits are exact. Chunks streamed by the companion mod are also exact and replace generated chunks in the viewer and the print page.
 
 ## Modded content
 
@@ -42,7 +42,11 @@ Imported worlds are scanned block by block, so those hits are exact.
 | NeoForge | 1.21.1 | Source and build file included |
 | Forge | 1.20.1 | Source and build file included |
 
-The desktop bridge side is tested by the app's type checks and protocol code. The mod JARs have not been compiled in this repository's environment because a Minecraft development setup and a JDK are required. No mod has been published to CurseForge.
+The desktop bridge side is tested by the app's type checks and protocol code. The 0.1.1 protocol adds `chunk_request` and `chunk` messages: the app asks for chunk coordinates, and the mod replies with a palette plus run-length-encoded block indices for one column-complete chunk per client tick. It only reads chunks the client has already loaded and never forces a chunk load. The mod JARs have not been compiled in this repository's environment because a Minecraft development setup and a JDK are required. No mod has been published to CurseForge, and the end-to-end verified-chunk path has not been run against a live client here.
+
+## Distant terrain
+
+LOD terrain is generated for seed worlds only. It samples the seed's surface at 8- or 16-block cells and does not include caves, trees or structures at distance. Imported saves render only their explored chunks. A server world without a seed cannot use LOD; it keeps the imported or generated world the user opened.
 
 ## Platforms
 

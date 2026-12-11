@@ -97,6 +97,15 @@ public final class BridgeClient {
         return connected;
     }
 
+    /** Send one verified chunk payload. Called from the client thread. */
+    public static void sendData(JsonObject payload) {
+        WebSocket ws = socket;
+        if (!connected || ws == null) return;
+        ws.sendText(GSON.toJson(payload), true).whenComplete((result, error) -> {
+            if (error != null) connected = false;
+        });
+    }
+
     public static String statusLine() {
         if (connected) {
             return "WorldLens bridge connected";
@@ -120,8 +129,18 @@ public final class BridgeClient {
                 buffer.setLength(0);
                 try {
                     JsonObject json = GSON.fromJson(message, JsonObject.class);
-                    if (json != null && "waypoints".equals(json.has("type") ? json.get("type").getAsString() : "")) {
+                    if (json == null) {
+                        webSocket.request(1);
+                        return null;
+                    }
+                    String type = json.has("type") ? json.get("type").getAsString() : "";
+                    if ("waypoints".equals(type)) {
                         WorldLensCompanion.receiveWaypoints(json);
+                    } else if ("chunk_request".equals(type) && json.has("chunks")) {
+                        for (var entry : json.getAsJsonArray("chunks")) {
+                            var chunk = entry.getAsJsonObject();
+                            ChunkExporter.request(chunk.get("cx").getAsInt(), chunk.get("cz").getAsInt());
+                        }
                     }
                 } catch (RuntimeException ignored) {
                     // Ignore malformed messages rather than dropping the socket.

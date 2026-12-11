@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Dimension } from '../../../shared/types';
-import { STRUCTURE_BY_KEY } from '../../../shared/structures';
+import type { Dimension, LabelSettings, LivePlayer, LiveStatus } from '../../../shared/types';
+import { STRUCTURES, STRUCTURE_BY_KEY } from '../../../shared/structures';
 import { Icon } from '../../components/Icon';
 import { Badge, Button, ColorPicker, Field, Modal, Segmented, TextInput, Toggle, Tip } from '../../components/ui';
-import { ViewerCanvas, type ViewerStats } from '../../features/viewer/ViewerCanvas';
+import { api } from '../../platform';
+import { ViewerCanvas, type ViewerHoverBlock, type ViewerStats } from '../../features/viewer/ViewerCanvas';
 import type { CameraMode } from '../../features/viewer/controls';
 import { WAYPOINT_COLORS, useApp } from '../../state/store';
 import { provider } from '../../world/provider';
@@ -20,7 +21,19 @@ const EMPTY_STATS: ViewerStats = {
   z: 0,
   speed: 26,
   mode: 'fly',
+  verifiedChunks: 0,
+  lodTiles: 0,
+  lodTriangles: 0,
 };
+
+const LABEL_ROWS: { key: keyof LabelSettings; label: string; hint: string }[] = [
+  { key: 'structures', label: 'Structure labels', hint: 'Village, stronghold and feature name plates.' },
+  { key: 'waypoints', label: 'Waypoint labels', hint: 'Names above your waypoints.' },
+  { key: 'players', label: 'Player labels', hint: 'Names of live players from the companion mod.' },
+  { key: 'biomes', label: 'Biome label', hint: 'The biome under the camera, in the corner.' },
+  { key: 'blocks', label: 'Block labels', hint: 'The block coordinates card under the pointer.' },
+  { key: 'terrain', label: 'Terrain labels', hint: 'Depth stakes and the hovered chunk outline.' },
+];
 
 interface Draft {
   x: number;
@@ -40,7 +53,11 @@ export function ViewerPage({ navigate }: PageProps) {
   const selectedStructure = useApp((state) => state.selectedStructure);
   const selectStructure = useApp((state) => state.selectStructure);
   const toast = useApp((state) => state.toast);
-  const performancePreset = useApp((state) => state.settings.performance.preset);
+  const settings = useApp((state) => state.settings);
+  const patchSettings = useApp((state) => state.patchSettings);
+  const toggleStructureVisibility = useApp((state) => state.toggleStructureVisibility);
+  const setAllStructureVisibility = useApp((state) => state.setAllStructureVisibility);
+  const performancePreset = settings.performance.preset;
 
   const [stats, setStats] = useState<ViewerStats>(EMPTY_STATS);
   const [mode, setMode] = useState<CameraMode>('fly');
@@ -48,6 +65,11 @@ export function ViewerPage({ navigate }: PageProps) {
   const [trees, setTrees] = useState(true);
   const [rebuildNonce, setRebuildNonce] = useState(0);
   const [textureInfo, setTextureInfo] = useState<{ label: string; source: string | null } | null>(null);
+  const [hoverBlock, setHoverBlock] = useState<ViewerHoverBlock | null>(null);
+  const [biomeName, setBiomeName] = useState<string | null>(null);
+  const [players, setPlayers] = useState<LivePlayer[]>([]);
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  const [labelsTab, setLabelsTab] = useState<'labels' | 'structures'>('labels');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [teleport, setTeleport] = useState<{ x: number; y: number; z: number; nonce: number; near?: boolean } | null>(null);
 
@@ -82,6 +104,51 @@ export function ViewerPage({ navigate }: PageProps) {
     lastDimension.current = world.dimension;
     selectStructure(null);
   }, [world.dimension, selectStructure]);
+
+  // Player name plates use the same live status the map reads.
+  useEffect(() => {
+    let alive = true;
+    const apply = (status: LiveStatus) => {
+      if (alive) setPlayers(status.players ?? []);
+    };
+    void api.getLiveStatus().then(apply).catch(() => {});
+    const off = api.onLiveState(apply);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  // One biome lookup every 2.5 s for the corner label, never per frame. The
+  // camera position is read through a ref so the 2 Hz stats update does not
+  // restart the timer and turn it into a 2 Hz generator call.
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  useEffect(() => {
+    if (!settings.labels.biomes) return;
+    let alive = true;
+    const read = () => {
+      if (!alive) return;
+      const x = Math.round(statsRef.current.x);
+      const z = Math.round(statsRef.current.z);
+      void provider()
+        .biomeAt(world.dimension, x, 64, z)
+        .then((biome) => alive && setBiomeName(biome?.name ?? null))
+        .catch(() => alive && setBiomeName(null));
+    };
+    read();
+    const timer = window.setInterval(read, 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [settings.labels.biomes, world.dimension]);
+
+  const labels = settings.labels;
+  const dimensionStructures = useMemo(
+    () => STRUCTURES.filter((entry) => entry.dimension === world.dimension),
+    [world.dimension],
+  );
 
   const goTo = (x: number, y: number, z: number) => {
     setTeleport({ x, y, z, nonce: Date.now() });
@@ -143,6 +210,9 @@ export function ViewerPage({ navigate }: PageProps) {
         initialCenter={world.center}
         caves={caves}
         trees={trees}
+        labels={labels}
+        structureVisibility={settings.structureVisibility.viewer}
+        players={players}
         mode={mode}
         rebuildNonce={rebuildNonce}
         teleport={teleport}
@@ -151,6 +221,7 @@ export function ViewerPage({ navigate }: PageProps) {
         onStats={setStats}
         onModeChange={setMode}
         onTextureInfo={setTextureInfo}
+        onHoverBlock={setHoverBlock}
       />
 
       <div className="viewer-hud top-left">
@@ -168,6 +239,16 @@ export function ViewerPage({ navigate }: PageProps) {
           <div className="viewer-row" style={{ flexWrap: 'wrap' }}>
             <Badge>{stats.chunks} chunks</Badge>
             <Badge>{formatTriangles(stats.triangles)} tris</Badge>
+            {settings.performance.distantTerrain && stats.lodTiles > 0 && (
+              <Badge title={`${stats.lodTiles} simplified distant tiles, ${formatTriangles(stats.lodTriangles)} triangles`}>
+                LOD {stats.lodTiles} · {formatTriangles(stats.lodTriangles)}
+              </Badge>
+            )}
+            {stats.verifiedChunks > 0 && (
+              <Badge tone="accent" title="Chunks whose blocks come from the running game">
+                {stats.verifiedChunks} verified
+              </Badge>
+            )}
             <Badge tone={stats.fps >= 45 ? 'accent' : undefined}>{Math.round(stats.fps)} fps</Badge>
             <Badge title="Performance preset">{performancePreset}</Badge>
             <Badge
@@ -185,6 +266,9 @@ export function ViewerPage({ navigate }: PageProps) {
             <Toggle checked={caves} onChange={setCaves} label="Cave surfaces" />
             <Toggle checked={trees} onChange={setTrees} label="Trees" />
             <div className="spacer" />
+            <Button size="sm" variant="ghost" icon="filter" onClick={() => setLabelsOpen(true)}>
+              Labels & structures
+            </Button>
             <Tip text="Rebuild the loaded terrain">
               <button className="btn ghost icon" aria-label="Rebuild terrain" onClick={() => setRebuildNonce((value) => value + 1)}>
                 <Icon name="refresh" size={13} />
@@ -237,12 +321,30 @@ export function ViewerPage({ navigate }: PageProps) {
         </div>
       </div>
 
+      {settings.labels.blocks && hoverBlock && (
+        <div className="viewer-hover-label">
+          <span className="mono">
+            X {hoverBlock.x} · Y {hoverBlock.y} · Z {hoverBlock.z}
+          </span>
+          <Badge tone={hoverBlock.verified ? 'accent' : undefined}>
+            {hoverBlock.verified ? 'verified blocks' : 'generated'}
+          </Badge>
+        </div>
+      )}
+
+      {settings.labels.biomes && biomeName && (
+        <div className="viewer-biome-label">
+          <Icon name="tree" size={12} />
+          <span>{biomeName.replace(/_/g, ' ')}</span>
+        </div>
+      )}
+
       <div className="viewer-hud bottom-left">
         <div className="viewer-card tight">
           <div className="viewer-title">Controls</div>
           <div className="viewer-legend">
             <div className="viewer-legend-row"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move</div>
-            <div className="viewer-legend-row"><kbd>Space</kbd><kbd>Shift</kbd> up / down</div>
+            <div className="viewer-legend-row"><kbd>Space</kbd> up · <kbd>Ctrl</kbd> down</div>
             <div className="viewer-legend-row"><kbd>Click</kbd> or <kbd>RMB</kbd> to look · <kbd>Esc</kbd> release</div>
             <div className="viewer-legend-row"><kbd>LMB</kbd> waypoint · <kbd>MMB</kbd> pan · wheel speed</div>
             <div className="viewer-legend-row"><kbd>F</kbd> focus · <kbd>R</kbd> spawn · <kbd>O</kbd> orbit</div>
@@ -345,6 +447,65 @@ export function ViewerPage({ navigate }: PageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {labelsOpen && (
+        <Modal title="3D view labels and structures" onClose={() => setLabelsOpen(false)}>
+          <div className="grid" style={{ gap: 12 }}>
+            <Segmented
+              value={labelsTab}
+              onChange={setLabelsTab}
+              options={[
+                { value: 'labels', label: 'Labels' },
+                { value: 'structures', label: 'Structures' },
+              ]}
+            />
+            {labelsTab === 'labels' ? (
+              <>
+                <div className="hint">
+                  Each switch controls only its own label. The terrain, markers and waypoints stay visible when a label is
+                  off. These settings are saved.
+                </div>
+                <div className="grid" style={{ gap: 8 }}>
+                  {LABEL_ROWS.map((row) => (
+                    <div className="row" key={row.key} style={{ gap: 10, alignItems: 'flex-start' }}>
+                      <Toggle
+                        checked={settings.labels[row.key]}
+                        onChange={(value) => patchSettings({ labels: { ...settings.labels, [row.key]: value } })}
+                        label={row.label}
+                      />
+                      <div className="spacer" />
+                      <span className="hint" style={{ maxWidth: 280, textAlign: 'right' }}>{row.hint}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="row">
+                  <div className="hint">
+                    These switches are for the 3D view only. The World Map keeps its own structure list in Map details.
+                  </div>
+                  <div className="spacer" />
+                  <Button size="sm" onClick={() => setAllStructureVisibility('viewer', true)}>Show all</Button>
+                  <Button size="sm" onClick={() => setAllStructureVisibility('viewer', false)}>Hide all</Button>
+                </div>
+                <div className="viewer-structure-settings">
+                  {dimensionStructures.map((structure) => (
+                    <div className="viewer-structure-setting" key={structure.key}>
+                      <span className="swatch" style={{ background: structure.color, width: 10, height: 10 }} />
+                      <Toggle
+                        checked={settings.structureVisibility.viewer[structure.key] !== false}
+                        onChange={(value) => toggleStructureVisibility('viewer', structure.key, value)}
+                        label={structure.label}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </Modal>
       )}
 
       {draft && (

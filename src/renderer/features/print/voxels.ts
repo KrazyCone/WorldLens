@@ -1,4 +1,9 @@
+import { SEA_LEVEL } from '../../world/materials';
 import type { MeshData, SplitPlan, TerrainBuildInput, VoxelWorld, Rgb } from './types';
+
+/** Water and lava are printed as solid volumes, so a printable slice is closed. */
+const WATER_COLOR: Rgb = [56, 106, 190];
+const LAVA_COLOR: Rgb = [207, 88, 18];
 
 export function addMaterial(palette: Rgb[], cache: Map<number, number>, rgb: Rgb): number {
   const key = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
@@ -55,6 +60,8 @@ export function buildVoxelWorld(input: TerrainBuildInput): VoxelWorld {
   for (const chunk of chunks) chunkMap.set(`${chunk.cx},${chunk.cz}`, chunk);
 
   const layerColors = new Map<string, { surface: number; soil: number; stone: number }>();
+  let waterMaterial = -1;
+  let lavaMaterial = -1;
 
   for (let x = 0; x < width; x++) {
     const wx = minChunkX * 16 + x;
@@ -82,14 +89,29 @@ export function buildVoxelWorld(input: TerrainBuildInput): VoxelWorld {
       }
       const start = Math.max(gridMinY, chunk.minY);
       const end = Math.min(input.yMax, chunk.minY + chunk.height - 1);
+      // Imported chunks already carry water and lava in their block palette.
+      // Generated chunks only carry a solid mask, so the fluid volume above
+      // the surface must be added here. This mirrors the 3D viewer, which
+      // draws water to sea level and lava to Y 32 in the Nether.
+      const generated = !(chunk.palette?.length && chunk.indices?.length);
       for (let y = start; y <= end; y++) {
         const localY = y - chunk.minY;
-        if (!chunk.solid[column * chunk.height + localY]) continue;
-        const depthBelow = top - 1 - y;
-        const material = depthBelow <= 0 ? layers.surface : depthBelow <= 3 ? layers.soil : layers.stone;
         const index = (y - gridMinY) * width * depth + x * depth + z;
+        if (chunk.solid[column * chunk.height + localY]) {
+          const depthBelow = top - 1 - y;
+          const material = depthBelow <= 0 ? layers.surface : depthBelow <= 3 ? layers.soil : layers.stone;
+          solid[index] = 1;
+          color[index] = material;
+          continue;
+        }
+        if (!generated) continue;
+        const water = chunk.dimension === 'overworld' && y >= top && y < SEA_LEVEL;
+        const lava = chunk.dimension === 'nether' && y >= top && y < 32;
+        if (!water && !lava) continue;
+        if (water && waterMaterial < 0) waterMaterial = addMaterial(palette, cache, WATER_COLOR);
+        if (lava && lavaMaterial < 0) lavaMaterial = addMaterial(palette, cache, LAVA_COLOR);
         solid[index] = 1;
-        color[index] = material;
+        color[index] = water ? waterMaterial : lavaMaterial;
       }
     }
   }

@@ -170,6 +170,37 @@ export interface PerformanceSettings {
   fog: boolean;
   smoothLighting: boolean;
   animateWater: boolean;
+  /** Draw simplified terrain past the full-detail chunks. */
+  distantTerrain: boolean;
+  /** How far the simplified terrain reaches, in blocks. */
+  farDistance: number;
+  /** Number of LOD steps between full detail and the far edge. */
+  lodLevels: number;
+}
+
+/**
+ * Independent switches for the labels drawn in the 3D view. Each one only
+ * affects its own category; markers and terrain stay visible either way.
+ */
+export interface LabelSettings {
+  /** Depth stakes and feature markers drawn on the terrain. */
+  terrain: boolean;
+  /** The block name and coordinates card under the pointer. */
+  blocks: boolean;
+  /** Structure name plates above villages, strongholds and other features. */
+  structures: boolean;
+  /** Biome name shown in the view. */
+  biomes: boolean;
+  /** Waypoint name plates. */
+  waypoints: boolean;
+  /** Player name plates from the companion mod. */
+  players: boolean;
+}
+
+/** Structure types shown per view, keyed by structure key. Missing keys default to shown. */
+export interface StructureVisibility {
+  map: Record<string, boolean>;
+  viewer: Record<string, boolean>;
 }
 
 export interface AppSettings {
@@ -186,9 +217,28 @@ export interface AppSettings {
   showCoordinates: boolean;
   cameraSpeed: number;
   invertY: boolean;
+  labels: LabelSettings;
+  structureVisibility: StructureVisibility;
   printer: PrinterProfile;
   shortcuts: Record<string, string>;
   betaUpdates: boolean;
+}
+
+/**
+ * One chunk of verified Minecraft blocks sent by the companion mod. `rle` is
+ * base64 of byte pairs (palette index, run length), column by column from the
+ * most negative Y upward. `biomes` is base64 of one biome id per column.
+ */
+export interface LiveChunk {
+  dimension: Dimension;
+  cx: number;
+  cz: number;
+  minY: number;
+  height: number;
+  palette: string[];
+  rle: string;
+  biomes?: string;
+  receivedAt: number;
 }
 
 export interface PrinterProfile {
@@ -257,6 +307,8 @@ export interface LiveWorldInfo {
   serverAddress?: string;
   multiplayer: boolean;
   modVersion?: string;
+  /** Stable key for the world, used to file verified chunks on disk. */
+  worldKey?: string;
 }
 
 export interface LiveStatus {
@@ -268,6 +320,8 @@ export interface LiveStatus {
   lastUpdate?: number;
   error?: string;
   modVersion?: string;
+  /** Number of chunks with verified blocks for the open world. */
+  verifiedChunks?: number;
 }
 
 export interface ModInstallResult {

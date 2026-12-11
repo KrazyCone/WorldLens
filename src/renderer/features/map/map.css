@@ -18,6 +18,83 @@
   inset: 0;
 }
 
+/* Zooming into the world: the map dives toward the centre, then the viewer
+   opens at the same coordinates. */
+.map-workspace.entering-3d .map-canvas-wrap {
+  transform: scale(2.7);
+  opacity: 0.06;
+  transform-origin: 50% 50%;
+  transition: transform 700ms cubic-bezier(0.36, 0.02, 0.2, 1), opacity 700ms ease-in;
+  will-change: transform, opacity;
+}
+
+.map-workspace.entering-3d .map-topbar,
+.map-workspace.entering-3d .map-status {
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.map-entering {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(11, 14, 18, 0) 10%, rgba(11, 14, 18, 0.5) 75%);
+}
+
+.map-entering-label {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(11, 14, 18, 0.72);
+  color: var(--text);
+  font-size: 12px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  animation: map-enter-pulse 700ms ease forwards;
+}
+
+@keyframes map-enter-pulse {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.insp-structures {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+  max-height: 230px;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.insp-structures .insp-layer {
+  padding: 3px 5px;
+  gap: 6px;
+}
+
+.insp-structures .swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.insp-structures .toggle {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .map-canvas {
   display: block;
   width: 100%;

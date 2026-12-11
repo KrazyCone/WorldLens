@@ -14,13 +14,13 @@ import type { PageProps } from './types';
 const DIM_LABEL: Record<Dimension, string> = { overworld: 'Overworld', nether: 'Nether', end: 'The End' };
 
 /**
- * Zoom level, in screen pixels per block, at which the map opens the 3D view.
- * 20 px per block is just past one full 16 px block texture, so the switch
- * happens when the map has nothing more to show at that distance.
+ * `scale` is blocks per screen pixel, so the smallest value is the closest
+ * zoom. At 1 block per pixel the map has no more detail to show, which is the
+ * point where falling into the 3D view is useful.
  */
-const AUTO_3D_SCALE = 20;
+const AUTO_3D_SCALE = 1;
 /** The map must zoom back out past this level before it can switch again. */
-const AUTO_3D_REARM_SCALE = 12;
+const AUTO_3D_REARM_SCALE = 2;
 
 export function MapPage({ navigate }: PageProps) {
   const provider = activeProvider();
@@ -57,9 +57,18 @@ export function MapPage({ navigate }: PageProps) {
   const [jumpZ, setJumpZ] = useState('');
   const [panelWidth, setPanelWidth] = useState(layout.rightPanelWidth);
   const widthRef = useRef(layout.rightPanelWidth);
+  const [entering3D, setEntering3D] = useState(false);
+  const transitionTimer = useRef<number | null>(null);
   // Armed after the map has been seen at a normal zoom level. This stops the
   // hand-off from firing on mount, on every redraw, or twice in a row.
   const auto3DArmed = useRef(false);
+
+  useEffect(
+    () => () => {
+      if (transitionTimer.current) window.clearTimeout(transitionTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     setPanelWidth(layout.rightPanelWidth);
@@ -115,17 +124,36 @@ export function MapPage({ navigate }: PageProps) {
       // at the same coordinates. Read the setting directly so this callback
       // does not change identity when the toggle is flipped.
       const { settings: currentSettings, toast } = useApp.getState();
-      if (!currentSettings.autoSwitchTo3D || view.scale < AUTO_3D_REARM_SCALE) {
+      if (!currentSettings.autoSwitchTo3D || view.scale > AUTO_3D_REARM_SCALE) {
         auto3DArmed.current = true;
         return;
       }
-      if (view.scale < AUTO_3D_SCALE || !auto3DArmed.current) return;
+      if (view.scale > AUTO_3D_SCALE || !auto3DArmed.current) return;
       auto3DArmed.current = false;
-      navigate('viewer');
-      toast('Zoomed in — opening the 3D view. You can turn this off in Settings.', 'info');
+      if (currentSettings.reduceMotion) {
+        navigate('viewer');
+        toast('Zoomed in — opening the 3D view. You can turn this off in Settings.', 'info');
+        return;
+      }
+      // Zoom the map into the world under the pointer, then hand the same
+      // centre to the viewer. The short animation makes the tab change read
+      // as one continuous dive instead of a cut.
+      setEntering3D(true);
+      if (transitionTimer.current) window.clearTimeout(transitionTimer.current);
+      transitionTimer.current = window.setTimeout(() => {
+        transitionTimer.current = null;
+        navigate('viewer');
+        toast('Zoomed in — opening the 3D view. You can turn this off in Settings.', 'info');
+      }, 720);
     },
     [navigate, setCenter],
   );
+
+  useEffect(() => {
+    if (!entering3D) return;
+    const timer = window.setTimeout(() => setEntering3D(false), 900);
+    return () => window.clearTimeout(timer);
+  }, [entering3D]);
 
   const onHover = useCallback((info: HoverInfo | null) => setHover(info), []);
   const onSelectStructure = useCallback(
@@ -241,7 +269,12 @@ export function MapPage({ navigate }: PageProps) {
 
   return (
     <div className="map-page" style={{ gridTemplateColumns: `minmax(0, 1fr) ${panelWidth}px` }}>
-      <div className="map-workspace">
+      <div className={`map-workspace${entering3D ? ' entering-3d' : ''}`}>
+        {entering3D && (
+          <div className="map-entering" aria-live="polite">
+            <span className="map-entering-label">Entering the world…</span>
+          </div>
+        )}
         <MapCanvas
           key={`${world.record?.id ?? 'none'}`}
           ref={canvasRef}
@@ -417,6 +450,7 @@ export function MapPage({ navigate }: PageProps) {
             selectStructure(null);
             setSelectedWaypoint(null);
           }}
+          onRescanStructures={() => canvasRef.current?.rescanStructures()}
         />
       </aside>
 

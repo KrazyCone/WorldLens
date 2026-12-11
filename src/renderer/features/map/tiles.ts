@@ -37,11 +37,13 @@ export class TileManager {
   private colorsRequested = false;
   private clock = 0;
   private disposed = false;
+  /** Mutable so a remounting map can listen to the same worker again. */
+  onTile: (key: string) => void;
+  onError: (message: string) => void;
 
-  constructor(
-    private onTile: (key: string) => void,
-    private onError: (message: string) => void,
-  ) {
+  constructor(onTile: (key: string) => void, onError: (message: string) => void) {
+    this.onTile = onTile;
+    this.onError = onError;
     this.worker.onmessage = (event: MessageEvent<{ type: string; id: number; bitmap?: ImageBitmap; error?: string }>) => {
       const message = event.data;
       if (message.type === 'painted' && message.bitmap) {
@@ -214,6 +216,9 @@ export class ChunkBitmapStore {
   private active = 0;
   private disposed = false;
   private MAX = 2600;
+  /** Mutable so a remounting map can listen to the same chunk bitmaps again. */
+  onChunk: () => void;
+  onError: (message: string) => void;
 
   constructor(
     private loadSummary: (cx: number, cz: number) => Promise<{
@@ -223,9 +228,12 @@ export class ChunkBitmapStore {
       biomes: Uint8Array;
     } | null>,
     private colorFor: (block: string) => [number, number, number],
-    private onChunk: () => void,
-    private onError: (message: string) => void,
-  ) {}
+    onChunk: () => void,
+    onError: (message: string) => void,
+  ) {
+    this.onChunk = onChunk;
+    this.onError = onError;
+  }
 
   key(cx: number, cz: number) {
     return `${cx}:${cz}`;

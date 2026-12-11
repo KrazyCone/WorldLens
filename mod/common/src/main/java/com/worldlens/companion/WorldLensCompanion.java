@@ -12,7 +12,7 @@ import java.util.List;
 /** Loader-independent entry points used by the Fabric, Forge and NeoForge modules. */
 public final class WorldLensCompanion {
     public static final String MOD_ID = "worldlens";
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.1.1";
     private static final List<SyncedWaypoint> waypoints = Collections.synchronizedList(new ArrayList<>());
 
     private WorldLensCompanion() {
@@ -24,6 +24,7 @@ public final class WorldLensCompanion {
 
     public static void onClientTick(Minecraft client) {
         BridgeClient.tick(client);
+        ChunkExporter.tick(client);
     }
 
     public static void receiveWaypoints(JsonObject message) {

@@ -46,6 +46,8 @@ export interface ChunkTerrain {
   /** Imported saves also carry the real palette and per-voxel block indices. */
   palette?: string[];
   indices?: Uint16Array;
+  /** True when these blocks came from the running game, not prediction. */
+  verified?: boolean;
 }
 
 export class EngineClient {

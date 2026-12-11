@@ -1,8 +1,19 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
-import type { Dimension, LivePlayer, StructureMarker, Waypoint } from '../../../shared/types';
+import type { Dimension, ImportedChunkSummary, LivePlayer, StructureMarker, Waypoint } from '../../../shared/types';
 import { STRUCTURES } from '../../../shared/structures';
 import type { WorldProvider } from '../../world/provider';
-import { ChunkBitmapStore, TILE_BLOCKS, TileManager, type TileStyle } from './tiles';
+import { useApp } from '../../state/store';
+import { TILE_BLOCKS, type ChunkBitmapStore, type TileManager, type TileStyle } from './tiles';
+import {
+  cameraFor,
+  cachedOres,
+  cachedSlime,
+  mapSessionFor,
+  saveCamera,
+  structureScanCovers,
+  type MapSession,
+  type OrePoint,
+} from './mapSession';
 import './map.css';
 
 export interface HoverInfo {
@@ -27,6 +38,8 @@ export interface MapCanvasHandle {
   zoomBy: (factor: number) => void;
   getViewport: () => MapViewport;
   getCursor: () => { x: number; z: number };
+  /** Throw away the cached structure scan and search this area again. */
+  rescanStructures: () => void;
 }
 
 interface Props {
@@ -56,6 +69,22 @@ const WORLD_LIMIT = 29_999_984;
 
 const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 
+/** 64 blocks of 4-block generator samples for the seed world column cache. */
+const SEED_CELL = 64;
+const SEED_SAMPLES = 16;
+
+interface SeedCell {
+  heights?: Float32Array;
+  biomes?: Int32Array;
+  loading: boolean;
+  failed: boolean;
+}
+
+interface ImportedCell {
+  summary: ImportedChunkSummary | null;
+  loading: boolean;
+}
+
 export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(props, ref) {
   const {
     provider,
@@ -83,6 +112,18 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     z: provider.spawn?.z ?? 0,
     scale: 4,
   });
+  const sessionRef = useRef<MapSession | null>(null);
+  const structureVisibility = useApp((state) => state.settings.structureVisibility.map);
+  const visibilityRef = useRef(structureVisibility);
+  visibilityRef.current = structureVisibility;
+  // Column samples are fetched once per 64x64 block cell (seed) or 16x16
+  // block chunk (imported), then read synchronously on every pointer move.
+  const seedCells = useRef(new Map<string, SeedCell>());
+  const importedCells = useRef(new Map<string, ImportedCell>());
+  const biomeCells = useRef(new Map<string, { id: number; name: string } | null>());
+  const biomePending = useRef(new Set<string>());
+  const hoverFrame = useRef(0);
+  const cursorCell = useRef('');
   const size = useRef({ width: 800, height: 600 });
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
   const drag = useRef<{ x: number; y: number; moved: boolean; button: number } | null>(null);
@@ -100,8 +141,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   const structureTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const slimeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const oreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hovering = useRef<string>('');
-  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cursorBlock = useRef<{ x: number; z: number }>({ x: camera.current.x, z: camera.current.z });
   const scanToken = useRef(0);
   const loadingTiles = useRef(false);
   const [markerTip, setMarkerTip] = useState<{ x: number; y: number; text: string } | null>(null);
@@ -146,53 +186,196 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     };
   }, [provider]);
 
-  const sampleHover = useCallback(
-    (worldX: number, worldZ: number) => {
-      const bx = Math.floor(worldX);
-      const bz = Math.floor(worldZ);
-      const key = `${bx},${bz}`;
-      if (hovering.current === key) return;
-      hovering.current = key;
-      cursorWorld.current = { x: bx, z: bz };
-      const markerStructure = structures.current.find((entry) => Math.hypot(entry.x - bx, entry.z - bz) < 24);
-      void (async () => {
-        try {
-          const biome = await provider.biomeAt(dimension, bx, DIM_Y[dimension], bz);
-          let y: number | null = null;
-          if (provider.kind === 'seed') {
-            if (dimension === 'overworld') {
-              const heights = await provider.heights(bx >> 2, bz >> 2, 1, 1);
-              y = heights[0] ?? null;
+  const visibleStructures = useCallback(
+    () => structures.current.filter((entry) => visibilityRef.current[entry.key] !== false),
+    [],
+  );
+
+  const findVisibleStructure = useCallback(
+    (match: (entry: StructureMarker) => boolean) =>
+      structures.current.find((entry) => visibilityRef.current[entry.key] !== false && match(entry)),
+    [],
+  );
+
+  const publishStructures = useCallback(() => {
+    const visible = visibleStructures();
+    onStructures(visible);
+    onCounts({ structures: visible.length, ores: ores.current.length });
+  }, [onCounts, onStructures, visibleStructures]);
+
+  const emitHoverRef = useRef<() => void>(() => undefined);
+  const scheduleHover = useCallback(() => {
+    if (hoverFrame.current) return;
+    hoverFrame.current = requestAnimationFrame(() => {
+      hoverFrame.current = 0;
+      emitHoverRef.current();
+    });
+  }, []);
+
+  const loadSeedCell = useCallback(
+    (cellX: number, cellZ: number): SeedCell => {
+      const key = `${dimension}:${cellX},${cellZ}`;
+      const existing = seedCells.current.get(key);
+      if (existing) return existing;
+      const cell: SeedCell = { loading: true, failed: false };
+      seedCells.current.set(key, cell);
+      // Heights and biomes both use the generator's 4-block samples. One
+      // request now serves every pointer move inside the 64 block cell.
+      void Promise.all([
+        provider.heights(cellX >> 2, cellZ >> 2, SEED_SAMPLES, SEED_SAMPLES).catch(() => null),
+        provider.biomes(cellX, cellZ, SEED_SAMPLES, SEED_SAMPLES).catch(() => null),
+      ]).then(([heights, biomes]) => {
+        cell.heights = heights ?? undefined;
+        cell.biomes = biomes ?? undefined;
+        cell.loading = false;
+        cell.failed = !heights || !biomes;
+        if (cell.failed) {
+          // Do not retry a failed cell on every mouse move.
+          window.setTimeout(() => {
+            if (seedCells.current.get(key) === cell) seedCells.current.delete(key);
+          }, 15000);
+        }
+        if (cursorCell.current === key) scheduleHover();
+      });
+      return cell;
+    },
+    [dimension, provider, scheduleHover],
+  );
+
+  const loadImportedCell = useCallback(
+    (cx: number, cz: number): ImportedCell => {
+      if (!provider.chunkSummary) return { summary: null, loading: false };
+      const key = `${dimension}:${cx},${cz}`;
+      const existing = importedCells.current.get(key);
+      if (existing) return existing;
+      const cell: ImportedCell = { summary: null, loading: true };
+      importedCells.current.set(key, cell);
+      void provider
+        .chunkSummary(cx, cz)
+        .then((summary) => {
+          cell.summary = summary;
+          cell.loading = false;
+          if (cursorCell.current === key) scheduleHover();
+        })
+        .catch(() => {
+          cell.summary = null;
+          cell.loading = false;
+        });
+      return cell;
+    },
+    [dimension, provider, scheduleHover],
+  );
+
+  /** Synchronous read: cached columns only, never a generator call. */
+  const resolveHover = useCallback(
+    (bx: number, bz: number): Omit<HoverInfo, 'structure'> | null => {
+      if (provider.kind === 'seed') {
+        if (dimension !== 'overworld') {
+          // The seed generator's biome call is Overworld-only, so Nether and
+          // End columns are cached one 4-block sample at a time instead.
+          const key = `${dimension}:${Math.floor(bx / 4)},${Math.floor(bz / 4)}`;
+          if (!biomeCells.current.has(key)) {
+            if (!biomePending.current.has(key)) {
+              biomePending.current.add(key);
+              void provider
+                .biomeAt(dimension, bx, DIM_Y[dimension], bz)
+                .then((biome) => biomeCells.current.set(key, biome ?? null))
+                .catch(() => biomeCells.current.set(key, null))
+                .finally(() => {
+                  biomePending.current.delete(key);
+                  scheduleHover();
+                });
             }
-          } else if (provider.chunkSummary) {
-            const summary = await provider.chunkSummary(bx >> 4, bz >> 4);
-            y = summary ? summary.surface[(bx & 15) * 16 + (bz & 15)] : null;
+            return null;
           }
-          if (hovering.current !== key) return;
-          onHover({
+          const biome = biomeCells.current.get(key) ?? null;
+          return {
             x: bx,
             z: bz,
-            y: y ?? null,
+            y: null,
             biome: biome?.name ?? 'Unknown biome',
             biomeId: biome?.id ?? null,
             chunkX: bx >> 4,
             chunkZ: bz >> 4,
-            structure: markerStructure?.label,
-          });
-        } catch {
-          onHover({
-            x: bx,
-            z: bz,
-            y: null,
-            biome: 'Unknown biome',
-            biomeId: null,
-            chunkX: bx >> 4,
-            chunkZ: bz >> 4,
-          });
+          };
         }
-      })();
+        const cellX = Math.floor(bx / SEED_CELL) * SEED_CELL;
+        const cellZ = Math.floor(bz / SEED_CELL) * SEED_CELL;
+        const cell = loadSeedCell(cellX, cellZ);
+        if (!cell.heights || !cell.biomes) return null;
+        const sx = Math.max(0, Math.min(SEED_SAMPLES - 1, Math.floor((bx - cellX) / 4)));
+        const sz = Math.max(0, Math.min(SEED_SAMPLES - 1, Math.floor((bz - cellZ) / 4)));
+        const index = sz * SEED_SAMPLES + sx;
+        const height = cell.heights[index];
+        const biomeId = cell.biomes[index] ?? -1;
+        return {
+          x: bx,
+          z: bz,
+          y: Number.isFinite(height) ? height : null,
+          biome: provider.biomeNames[biomeId] ?? `Biome ${biomeId}`,
+          biomeId,
+          chunkX: bx >> 4,
+          chunkZ: bz >> 4,
+        };
+      }
+      const cx = bx >> 4;
+      const cz = bz >> 4;
+      const cell = loadImportedCell(cx, cz);
+      if (!cell.summary) return null;
+      const column = (bx & 15) * 16 + (bz & 15);
+      const biomeId = cell.summary.biomes[column] ?? -1;
+      return {
+        x: bx,
+        z: bz,
+        y: cell.summary.surface[column] ?? null,
+        biome: provider.biomeNames[biomeId] ?? `Biome ${biomeId}`,
+        biomeId,
+        chunkX: cx,
+        chunkZ: cz,
+      };
     },
-    [dimension, onHover, provider],
+    [dimension, loadImportedCell, loadSeedCell, provider, scheduleHover],
+  );
+
+  const emitHover = useCallback(() => {
+    const bx = Math.floor(cursorBlock.current.x);
+    const bz = Math.floor(cursorBlock.current.z);
+    cursorWorld.current = { x: bx, z: bz };
+    const structure = findVisibleStructure(
+      (entry) => Math.abs(entry.x - bx) < 24 && Math.abs(entry.z - bz) < 24,
+    );
+    const base = resolveHover(bx, bz);
+    if (base) {
+      onHover({ ...base, structure: structure?.label });
+      return;
+    }
+    // Show the cursor position at once; the biome and height fill in as soon
+    // as the cell request finishes (usually the next frame).
+    onHover({
+      x: bx,
+      z: bz,
+      y: null,
+      biome: 'Reading column…',
+      biomeId: null,
+      chunkX: bx >> 4,
+      chunkZ: bz >> 4,
+      structure: structure?.label,
+    });
+  }, [findVisibleStructure, onHover, resolveHover]);
+
+  emitHoverRef.current = emitHover;
+
+  const sampleHover = useCallback(
+    (worldX: number, worldZ: number) => {
+      cursorBlock.current = { x: worldX, z: worldZ };
+      cursorWorld.current = { x: Math.floor(worldX), z: Math.floor(worldZ) };
+      cursorCell.current =
+        provider.kind === 'seed'
+          ? `${dimension}:${Math.floor(Math.floor(worldX) / SEED_CELL) * SEED_CELL},${Math.floor(Math.floor(worldZ) / SEED_CELL) * SEED_CELL}`
+          : `${dimension}:${Math.floor(worldX) >> 4},${Math.floor(worldZ) >> 4}`;
+      scheduleHover();
+    },
+    [dimension, provider.kind, scheduleHover],
   );
 
   const worldToScreen = useCallback((x: number, z: number) => {
@@ -216,35 +399,36 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   }, []);
 
   // Managers ------------------------------------------------------------
+  // The tile worker, decoded bitmaps and structure scan belong to a session
+  // that outlives this component. Leaving the map tab only detaches callbacks;
+  // it must not throw the cache away, or every visit regenerates the world.
   useEffect(() => {
-    const manager = new TileManager(
-      () => {
-        requestDraw();
-      },
-      (message) => onError(message),
-    );
-    tileManager.current = manager;
-    if (provider.chunkSummary) {
-      chunkStore.current = new ChunkBitmapStore(
-        async (cx, cz) => {
-          const summary = await provider.chunkSummary!(cx, cz);
-          if (!summary) return null;
-          return summary;
-        },
-        (name) => provider.blockColor(name),
-        () => {
-          requestDraw();
-        },
-        (message) => onError(message),
-      );
+    const session = mapSessionFor(provider);
+    sessionRef.current = session;
+    tileManager.current = session.tiles;
+    session.tiles.onTile = () => requestDraw();
+    session.tiles.onError = (message) => onError(message);
+    chunkStore.current = session.chunks;
+    if (session.chunks) {
+      session.chunks.onChunk = () => requestDraw();
+      session.chunks.onError = (message) => onError(message);
     }
+    camera.current = cameraFor(session, dimension, provider.spawn);
+    onViewportRef.current({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
+    requestDraw();
     return () => {
-      manager.dispose();
-      chunkStore.current?.dispose();
-      chunkStore.current = null;
+      saveCamera(session, dimension, camera.current);
+      session.tiles.onTile = () => undefined;
+      session.tiles.onError = () => undefined;
+      if (session.chunks) {
+        session.chunks.onChunk = () => undefined;
+        session.chunks.onError = () => undefined;
+      }
       tileManager.current = null;
+      chunkStore.current = null;
+      sessionRef.current = null;
     };
-  }, [provider, onError, setLoading, requestDraw]);
+  }, [provider, dimension, onError, requestDraw]);
 
   // Resize --------------------------------------------------------------
   useEffect(() => {
@@ -265,54 +449,84 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     return () => observer.disconnect();
   }, [requestDraw]);
 
-  // Reset overlays when the dimension changes -----------------------------
+  // Restore overlays for the dimension the map is showing -----------------
   useEffect(() => {
-    structures.current = [];
-    slimeChunks.current = new Set();
-    ores.current = [];
-    hovering.current = '';
-    onStructures([]);
-    onCounts({ structures: 0, ores: 0 });
+    const session = sessionRef.current;
+    structures.current = session?.structures.get(dimension)?.list ?? [];
+    slimeChunks.current = session?.slime.get(dimension)?.chunks ?? new Set();
+    ores.current = session?.ores.get(dimension)?.points ?? [];
+    cursorCell.current = '';
+    publishStructures();
     requestDraw();
-  }, [dimension, onCounts, onStructures, requestDraw]);
+  }, [dimension, publishStructures, requestDraw]);
+
+  // Visibility toggles only filter what is drawn; the cached scan stays.
+  useEffect(() => {
+    publishStructures();
+    requestDraw();
+  }, [publishStructures, requestDraw, structureVisibility]);
 
   // Structure scanning ---------------------------------------------------
-  const scanStructures = useCallback(async () => {
-    if (layers.structure === false) {
-      scanToken.current++;
-      setScanning(false);
-      structures.current = [];
-      onCounts({ structures: 0, ores: ores.current.length });
-      requestDraw();
-      return;
-    }
-    const token = ++scanToken.current;
-    setScanning(true);
-    try {
+  const scanStructures = useCallback(
+    async (force = false) => {
       const { scale } = camera.current;
       const radius = Math.max(1024, Math.min(5000, Math.min(size.current.width, size.current.height) * scale * 0.6));
-      const types = STRUCTURES.filter((entry) => entry.dimension === dimension && entry.searchable).map((entry) => entry.type);
-      const list = await provider.structures({
-        dimension,
-        types,
-        centerX: Math.round(camera.current.x),
-        centerZ: Math.round(camera.current.z),
-        radiusBlocks: radius,
-        limit: 900,
-      });
-      if (token !== scanToken.current) return;
-      structures.current = list;
-      onStructures(list);
-      onCounts({ structures: list.length, ores: ores.current.length });
-    } catch (error) {
-      if (token === scanToken.current) onError(error instanceof Error ? error.message : 'Could not search for structures.');
-    } finally {
-      if (token === scanToken.current) {
+      // Search further than the screen shows so ordinary panning stays inside
+      // the completed scan and never starts a second search.
+      const scanRadius = Math.min(5000, Math.round(radius * 1.5));
+      const session = sessionRef.current;
+      if (layers.structure === false) {
+        scanToken.current++;
         setScanning(false);
+        publishStructures();
         requestDraw();
+        return;
       }
-    }
-  }, [dimension, layers.structure, onCounts, onError, onStructures, provider, requestDraw]);
+      // Reuse a completed scan whenever the viewport is still inside it.
+      // Panning around the same area must not start a new generator search.
+      const cached = session?.structures.get(dimension);
+      if (!force && cached && structureScanCovers(cached, dimension, camera.current.x, camera.current.z, radius)) {
+        structures.current = cached.list;
+        publishStructures();
+        requestDraw();
+        return;
+      }
+      const token = ++scanToken.current;
+      setScanning(true);
+      try {
+        const centerX = Math.round(camera.current.x);
+        const centerZ = Math.round(camera.current.z);
+        const types = STRUCTURES.filter((entry) => entry.dimension === dimension && entry.searchable).map((entry) => entry.type);
+        const list = await provider.structures({
+          dimension,
+          types,
+          centerX,
+          centerZ,
+          radiusBlocks: scanRadius,
+          limit: 900,
+        });
+        if (token !== scanToken.current) return;
+        structures.current = list;
+        session?.structures.set(dimension, {
+          dimension,
+          centerX,
+          centerZ,
+          radius: scanRadius,
+          list,
+          at: Date.now(),
+        });
+        publishStructures();
+      } catch (error) {
+        if (token === scanToken.current) onError(error instanceof Error ? error.message : 'Could not search for structures.');
+      } finally {
+        if (token === scanToken.current) {
+          setScanning(false);
+          requestDraw();
+        }
+      }
+    },
+    [dimension, layers.structure, onError, publishStructures, provider, requestDraw],
+  );
 
   useEffect(() => {
     if (structureTimer.current) clearTimeout(structureTimer.current);
@@ -343,6 +557,15 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
         spanX = Math.min(spanX, 64);
         spanZ = Math.min(spanZ, 64);
       }
+      const coverW = (Math.floor(spanX / 2) + 1) * 16;
+      const coverH = (Math.floor(spanZ / 2) + 1) * 16;
+      const session = sessionRef.current;
+      const cached = cachedSlime(session?.slime.get(dimension), camera.current.x, camera.current.z, halfW, halfH);
+      if (cached) {
+        slimeChunks.current = cached;
+        requestDraw();
+        return;
+      }
       const centreCX = Math.floor(camera.current.x / 16);
       const centreCZ = Math.floor(camera.current.z / 16);
       const chunks: { cx: number; cz: number }[] = [];
@@ -355,6 +578,13 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       const next = new Set<string>();
       for (const [key, value] of result) if (value) next.add(key);
       slimeChunks.current = next;
+      session?.slime.set(dimension, {
+        centerX: camera.current.x,
+        centerZ: camera.current.z,
+        halfW: coverW,
+        halfH: coverH,
+        chunks: next,
+      });
       requestDraw();
     } catch {
       slimeChunks.current = new Set();
@@ -373,7 +603,15 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   const loadOres = useCallback(async () => {
     if (layers.ores !== true) {
       ores.current = [];
-      onCounts({ structures: structures.current.length, ores: 0 });
+      publishStructures();
+      requestDraw();
+      return;
+    }
+    const session = sessionRef.current;
+    const cached = cachedOres(session?.ores.get(dimension), camera.current.x, camera.current.z, 64);
+    if (cached) {
+      ores.current = cached;
+      publishStructures();
       requestDraw();
       return;
     }
@@ -393,18 +631,25 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
         minDistance: 0,
         maxDistance: 4096,
       });
-      ores.current = hits.map((hit) => ({
+      const points: OrePoint[] = hits.map((hit) => ({
         x: hit.x,
         z: hit.z,
         y: hit.y,
         color: hit.ore.includes('diamond') ? '#4de6d0' : hit.ore.includes('emerald') ? '#3fdd72' : '#e6a04d',
       }));
-      onCounts({ structures: structures.current.length, ores: ores.current.length });
+      ores.current = points;
+      session?.ores.set(dimension, {
+        centerX: camera.current.x,
+        centerZ: camera.current.z,
+        radius: 64,
+        points,
+      });
+      publishStructures();
       requestDraw();
     } catch (error) {
       onError(error instanceof Error ? error.message : 'Could not predict ores.');
     }
-  }, [dimension, layers.ores, onCounts, onError, provider, requestDraw]);
+  }, [dimension, layers.ores, onError, provider, publishStructures, requestDraw]);
 
   useEffect(() => {
     if (oreTimer.current) clearTimeout(oreTimer.current);
@@ -553,11 +798,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     }
 
     // Structures --------------------------------------------------------
-    if (layers.structure !== false && structures.current.length) {
+    const shownStructures = structures.current.filter((entry) => visibilityRef.current[entry.key] !== false);
+    if (layers.structure !== false && shownStructures.length) {
       // Labels only when there is room: 900 structure dots at low zoom would
       // otherwise bury the terrain under text.
-      const showLabels = scale <= 2 && structures.current.length <= 80;
-      for (const structure of structures.current) {
+      const showLabels = scale <= 2 && shownStructures.length <= 80;
+      for (const structure of shownStructures) {
         const p = worldToScreen(structure.x + 0.5, structure.z + 0.5);
         if (p.x < -30 || p.y < -20 || p.x > width + 30 || p.y > height + 20) continue;
         const color = STRUCTURE_COLORS.get(structure.type) ?? '#d0d6dd';
@@ -759,15 +1005,17 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   // Interactions --------------------------------------------------------
   const commitViewport = useCallback(() => {
     tileManager.current?.clearQueue();
+    const session = sessionRef.current;
+    if (session) saveCamera(session, dimension, camera.current);
     onViewport({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
-    onCounts({ structures: structures.current.length, ores: ores.current.length });
+    onCounts({ structures: visibleStructures().length, ores: ores.current.length });
     if (structureTimer.current) clearTimeout(structureTimer.current);
     structureTimer.current = setTimeout(() => void scanStructures(), 500);
     if (slimeTimer.current) clearTimeout(slimeTimer.current);
     slimeTimer.current = setTimeout(() => void loadSlime(), 400);
     if (oreTimer.current) clearTimeout(oreTimer.current);
     oreTimer.current = setTimeout(() => void loadOres(), 500);
-  }, [loadOres, loadSlime, onCounts, onViewport, scanStructures]);
+  }, [dimension, loadOres, loadSlime, onCounts, onViewport, scanStructures, visibleStructures]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -778,6 +1026,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     const rect = event.currentTarget.getBoundingClientRect();
     cursorScreen.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     const world = screenToWorld(cursorScreen.current.x, cursorScreen.current.y);
+    cursorBlock.current = { x: world.x, z: world.z };
     cursorWorld.current = { x: Math.floor(world.x), z: Math.floor(world.z) };
   };
 
@@ -786,14 +1035,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     cursorScreen.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     hasCursor.current = true;
     const world = screenToWorld(cursorScreen.current.x, cursorScreen.current.y);
+    cursorBlock.current = { x: world.x, z: world.z };
     cursorWorld.current = { x: Math.floor(world.x), z: Math.floor(world.z) };
-    if (!drag.current) {
-      if (hoverTimer.current) clearTimeout(hoverTimer.current);
-      hoverTimer.current = setTimeout(() => sampleHover(world.x, world.z), 110);
-    }
+    if (!drag.current) sampleHover(world.x, world.z);
 
     if (!drag.current) {
-      const markerStructure = structures.current.find((entry) => {
+      const markerStructure = findVisibleStructure((entry) => {
         const p = worldToScreen(entry.x, entry.z);
         return Math.hypot(p.x - cursorScreen.current.x, p.y - cursorScreen.current.y) < 10;
       });
@@ -832,7 +1079,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     drag.current = null;
     if (!wasDrag) return;
     if (!wasDrag.moved && wasDrag.button === 0) {
-      const clicked = structures.current.find((entry) => {
+      const clicked = findVisibleStructure((entry) => {
         const p = worldToScreen(entry.x, entry.z);
         return Math.hypot(p.x - cursorScreen.current.x, p.y - cursorScreen.current.y) < 12;
       });
@@ -921,7 +1168,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   }, [commitViewport, onRequestWaypoint, requestDraw]);
 
   useEffect(() => () => {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    if (hoverFrame.current) cancelAnimationFrame(hoverFrame.current);
   }, []);
 
   useImperativeHandle(
@@ -948,8 +1195,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       getCursor() {
         return { x: Math.floor(cursorWorld.current.x), z: Math.floor(cursorWorld.current.z) };
       },
+      rescanStructures() {
+        sessionRef.current?.structures.delete(dimension);
+        void scanStructures(true);
+      },
     }),
-    [clampCenter, commitViewport, requestDraw],
+    [clampCenter, commitViewport, dimension, requestDraw, scanStructures],
   );
 
   return (
@@ -965,7 +1216,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
           hasCursor.current = false;
           setMarkerTip(null);
           onHover(null);
-          if (hoverTimer.current) clearTimeout(hoverTimer.current);
+          if (hoverFrame.current) {
+            cancelAnimationFrame(hoverFrame.current);
+            hoverFrame.current = 0;
+          }
           requestDraw();
         }}
         onWheel={onWheel}

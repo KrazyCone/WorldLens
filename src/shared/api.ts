@@ -3,6 +3,7 @@ import type {
   HardwareProfile,
   ImportedChunkSummary,
   ImportedChunkVolume,
+  LiveChunk,
   LiveStatus,
   MinecraftInstallation,
   ModInstallResult,
@@ -83,6 +84,17 @@ export interface WorldLensApi {
   getLiveStatus(): Promise<LiveStatus>;
   onLiveState(callback: (status: LiveStatus) => void): () => void;
   pushLiveWaypoints(waypoints: Waypoint[]): Promise<void>;
+  /** One verified chunk from the running game, or null when unavailable. */
+  liveChunk(cx: number, cz: number, dimension: Dimension): Promise<LiveChunk | null>;
+  /** Ask the companion mod for these chunks; the answer arrives as a live chunk. */
+  requestLiveChunks(dimension: Dimension, chunks: { cx: number; cz: number }[]): Promise<void>;
+  /** Read-only Xaero scan. Returns null when no waypoint folder is found. */
+  xaeroSync(path?: string): Promise<{
+    waypoints: Waypoint[];
+    files: string[];
+    scannedAt: number;
+    skipped?: number;
+  } | null>;
   onNavigate(callback: (route: string) => void): () => void;
 }
 

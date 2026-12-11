@@ -1,7 +1,8 @@
 import type { Dimension, StructureMarker, Waypoint } from '../../../shared/types';
 import { Badge, Button, KeyValue, Tip, Toggle } from '../../components/ui';
 import { Icon } from '../../components/Icon';
-import { STRUCTURE_BY_TYPE } from '../../../shared/structures';
+import { STRUCTURES, STRUCTURE_BY_TYPE } from '../../../shared/structures';
+import { useApp } from '../../state/store';
 import type { HoverInfo, MapViewport } from './MapCanvas';
 
 interface Props {
@@ -24,6 +25,7 @@ interface Props {
   onUpdateWaypoint: (id: string, patch: Partial<Waypoint>) => void;
   onDeleteWaypoint: (id: string) => void;
   onClearSelection: () => void;
+  onRescanStructures: () => void;
 }
 
 const LAYERS: { key: string; label: string; hint: string }[] = [
@@ -69,7 +71,21 @@ export function MapInspector(props: Props) {
     onUpdateWaypoint,
     onDeleteWaypoint,
     onClearSelection,
+    onRescanStructures,
   } = props;
+
+  const settings = useApp((state) => state.settings);
+  const toggleStructureVisibility = useApp((state) => state.toggleStructureVisibility);
+  const structureDefs = STRUCTURES.filter((entry) => entry.dimension === dimension);
+  const structureShown = (key: string) => settings.structureVisibility.map[key] !== false;
+  const shownCount = structureDefs.filter((entry) => structureShown(entry.key)).length;
+  const setAllStructures = (visible: boolean) => {
+    // Set every key explicitly; a missing key means visible, so writing only
+    // the keys that already exist would leave untouched types on screen.
+    for (const entry of structureDefs) {
+      if (structureShown(entry.key) !== visible) toggleStructureVisibility('map', entry.key, visible);
+    }
+  };
 
   const seenLegend = new Set<string>();
   const legendStructures = [...structuresInView]
@@ -118,6 +134,44 @@ export function MapInspector(props: Props) {
             Surface colours are read block by block from the imported save, with shading from the stored surface heights.
           </div>
         )}
+      </div>
+
+      <div className="insp-section">
+        <div className="insp-heading">
+          <Icon name="castle" size={14} /> Structures on this map
+          <div className="spacer" />
+          <span className="tiny faint">
+            {shownCount}/{structureDefs.length}
+          </span>
+        </div>
+        <div className="hint">
+          These switches only affect the 2D map. The 3D viewer keeps its own structure list, so hiding a type here does
+          not hide it in 3D.
+        </div>
+        <div className="row wrap" style={{ gap: 6, margin: '8px 0' }}>
+          <Button size="sm" onClick={() => setAllStructures(true)}>
+            Show all
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setAllStructures(false)}>
+            Hide all
+          </Button>
+          <div className="spacer" />
+          <Button size="sm" variant="ghost" icon="refresh" onClick={onRescanStructures}>
+            Rescan
+          </Button>
+        </div>
+        <div className="insp-structures">
+          {structureDefs.map((entry) => (
+            <div key={entry.key} className="insp-layer">
+              <span className="swatch" style={{ background: entry.color }} />
+              <Toggle
+                checked={structureShown(entry.key)}
+                onChange={() => toggleStructureVisibility('map', entry.key, !structureShown(entry.key))}
+                label={entry.label}
+              />
+            </div>
+          ))}
+        </div>
       </div>
 
       <div className="insp-section">

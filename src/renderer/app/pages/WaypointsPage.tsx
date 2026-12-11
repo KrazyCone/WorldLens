@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dimension, Waypoint, XaeroImportResult } from '../../../shared/types';
 import { DIMENSIONS } from '../../../shared/types';
 import { Icon } from '../../components/Icon';
@@ -34,6 +34,24 @@ import type { PageProps } from './types';
 
 type SortKey = 'distance' | 'name' | 'created';
 type DimensionFilter = 'all' | Dimension;
+
+/** Shape returned by the desktop sync handler. Older builds do not have it. */
+interface XaeroSyncPayload {
+  waypoints: Waypoint[];
+  files: string[];
+  scannedAt: number;
+  skipped?: number;
+}
+
+const AUTO_SYNC_KEY = 'worldlens.xaeroSync';
+
+function readAutoSync(): boolean {
+  try {
+    return localStorage.getItem(AUTO_SYNC_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface Draft {
   id?: string;
@@ -72,6 +90,7 @@ export function WaypointsPage({ navigate }: PageProps) {
   const updateWaypoint = useApp((state) => state.updateWaypoint);
   const removeWaypoint = useApp((state) => state.removeWaypoint);
   const setWaypoints = useApp((state) => state.setWaypoints);
+  const mergeXaeroWaypoints = useApp((state) => state.mergeXaeroWaypoints);
   const toast = useApp((state) => state.toast);
   const setCenter = useApp((state) => state.setCenter);
   const setDimension = useApp((state) => state.setDimension);
@@ -87,12 +106,75 @@ export function WaypointsPage({ navigate }: PageProps) {
   const [importCandidates, setImportCandidates] = useState<Waypoint[]>([]);
   const [importPicks, setImportPicks] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<'import' | 'export' | null>(null);
+  const [autoSync, setAutoSync] = useState(readAutoSync);
+  const [syncing, setSyncing] = useState(false);
+  const [lastSync, setLastSync] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const syncRunning = useRef(false);
 
   useEffect(() => {
     setDimensionFilter(world.dimension);
   }, [world.dimension]);
 
   const center = world.center;
+  const xaeroCount = useMemo(
+    () => waypoints.filter((waypoint) => waypoint.source === 'xaero').length,
+    [waypoints],
+  );
+
+  const syncFromXaero = useCallback(
+    async (announce: boolean) => {
+      if (syncRunning.current) return;
+      const method = (api as unknown as { xaeroSync?: () => Promise<XaeroSyncPayload | null> }).xaeroSync;
+      if (!method) {
+        if (announce) {
+          setSyncError('Xaero sync needs the WorldLens desktop app.');
+          toast('Xaero sync needs the WorldLens desktop app.', 'warn');
+        }
+        return;
+      }
+      syncRunning.current = true;
+      setSyncing(true);
+      try {
+        const result = await method();
+        if (!result) {
+          if (announce) toast('Xaero sync is not ready yet. Try again in a moment.', 'warn');
+          return;
+        }
+        mergeXaeroWaypoints(result.waypoints);
+        setLastSync(result.scannedAt);
+        setSyncError(null);
+        if (announce) {
+          toast(
+            result.waypoints.length
+              ? `Synced ${result.waypoints.length} Xaero waypoint${result.waypoints.length === 1 ? '' : 's'} from ${result.files.length} file${result.files.length === 1 ? '' : 's'}.`
+              : 'No Xaero waypoint files were found. Import a folder once, or check your Minecraft folder.',
+            result.waypoints.length ? 'info' : 'warn',
+          );
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Could not sync Xaero waypoints.';
+        setSyncError(message);
+        if (announce) toast(message, 'error');
+      } finally {
+        syncRunning.current = false;
+        setSyncing(false);
+      }
+    },
+    [mergeXaeroWaypoints, toast],
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_SYNC_KEY, autoSync ? '1' : '0');
+    } catch {
+      /* private mode */
+    }
+    if (!autoSync) return;
+    void syncFromXaero(false);
+    const timer = window.setInterval(() => void syncFromXaero(false), 30_000);
+    return () => window.clearInterval(timer);
+  }, [autoSync, syncFromXaero]);
 
   const list = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -458,6 +540,48 @@ export function WaypointsPage({ navigate }: PageProps) {
 
         <aside className="wp-side">
           <Panel
+            title="Xaero sync"
+            actions={
+              <Badge tone={autoSync ? 'accent' : undefined}>{autoSync ? 'On' : 'Off'}</Badge>
+            }
+          >
+            <div className="grid" style={{ gap: 10 }}>
+              <Toggle
+                checked={autoSync}
+                onChange={(enabled) => {
+                  setAutoSync(enabled);
+                  if (enabled) void syncFromXaero(true);
+                }}
+                label="Read Xaero waypoints automatically"
+              />
+              <div className="hint">
+                Watches the Xaero waypoint folders every 30 seconds. Overworld, Nether and End points keep their
+                names, coordinates and colours. WorldLens only reads these files and never changes them.
+              </div>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <Button size="sm" icon="refresh" loading={syncing} onClick={() => void syncFromXaero(true)}>
+                  Sync now
+                </Button>
+                <span className="tiny faint">
+                  {xaeroCount} Xaero point{xaeroCount === 1 ? '' : 's'} in the list
+                </span>
+              </div>
+              <div className="tiny faint">
+                {lastSync
+                  ? `Last check ${new Date(lastSync).toLocaleTimeString()}`
+                  : autoSync
+                    ? 'Checking the Xaero folders…'
+                    : 'Turn this on to import and keep Xaero points up to date.'}
+              </div>
+              {syncError && (
+                <div className="tiny" style={{ color: 'var(--danger)' }}>
+                  {syncError}
+                </div>
+              )}
+            </div>
+          </Panel>
+
+          <Panel
             title="Position plot"
             actions={<Badge tone="accent">{DIMENSION_LABELS[plotDimension]}</Badge>}
           >
@@ -593,13 +717,13 @@ export function WaypointsPage({ navigate }: PageProps) {
             <Panel title="Xaero compatibility">
               <div className="wp-xaero-note">
                 <div>
-                  <strong style={{ color: 'var(--text-dim)' }}>Import and export</strong> read Xaero's saved waypoint
-                  files (its JSON exports and legacy text lists). Imported points become normal WorldLens waypoints.
+                  <strong style={{ color: 'var(--text-dim)' }}>Import and export</strong> use Xaero's own saved files
+                  (its JSON exports and legacy text lists). Imported points become normal WorldLens waypoints.
                 </div>
                 <div>
-                  <strong style={{ color: 'var(--text-dim)' }}>Live sync is not available.</strong> Xaero does not expose
-                  an unrestricted live API, so WorldLens does not attach to it at runtime. The companion mod reports
-                  world and player state, not Xaero data.
+                  <strong style={{ color: 'var(--text-dim)' }}>Sync is read-only.</strong> Xaero has no unrestricted live
+                  API, so WorldLens reads the supported files on disk instead of attaching to the game. It never edits
+                  or deletes a Xaero file. The companion mod reports world and player state, not Xaero data.
                 </div>
                 <div>
                   Waypoints are shared across worlds. Filter by dimension to keep the list relevant to the world you are

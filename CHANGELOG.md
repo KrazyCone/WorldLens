@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.1 (2026-12-11)
+
+This is the SeedCraft-inspired exploration release. It was built on top of the 0.1.0 fixed build.
+
+- **Distant terrain (LOD).** The 3D viewer now keeps simplified terrain visible out to a configurable distance (1024 blocks by default, up to 4096) after the full-detail chunks end. Cells are 8 blocks near the player and 16 blocks farther out, grouped into 512-block tiles with skirts and a 600 ms cross-fade. Water is drawn at sea level; caves stay in full-detail chunks. Settings → Performance has distant reach and one- or two-step LOD. Seed worlds only; imported saves stop at the explored chunks.
+- **3D flight controls changed.** Space rises and Left Control descends, as requested. The old Shift binding is gone, and viewer key presses no longer trigger navigation or other app shortcuts while the 3D view has focus. The Settings hint was updated to match.
+- **Independent labels.** Terrain, block cursor, structure, biome, waypoint and player labels each have their own switch, saved with the other settings. Turning one off leaves the other markers and terrain visible. The switches are in Settings → 3D labels and in the viewer's Labels & structures dialog.
+- **Independent structure visibility.** The 2D map and the 3D viewer keep separate per-type lists with Show all and Hide all. Switching a type hides or shows cached markers immediately; it never starts a rescan. These are rendering filters, not data deletion.
+- **Verified live blocks.** The companion mod now streams requested chunks as run-length-encoded palette data. WorldLens asks for nearby chunks while the viewer is open, replaces the matching generated chunk when the payload is complete, marks it verified, and saves it under `userData/data/verified/<world-key>/<dimension>/`. Verified chunks are only applied when the live seed matches the open seed. Generated data is never allowed to overwrite a verified chunk.
+- **3D printing follows the open Minecraft world.** The print page shows its source world, seed, dimension and verified-chunk count. When the companion is connected and the live seed is known, it reopens that seed at the player's position and dimension; servers without a seed keep the WorldLens world. The default Y range is now the full world height, so the whole selected volume is meshed, including caves, water and lava. Imported saves and verified live chunks keep their real block palettes (including ores and buildings); seed-world terrain uses the generator's solid mask and material colours, so trees, structures and ore identity are not synthesized in a seed model. Chunks with no readable data are reported instead of being silently dropped. Existing formats, preview, splitting and manifold validation remain.
+- **Xaero waypoint sync.** Stable IDs and duplicate checks keep repeated scans from creating duplicates. A read-only watcher checks Xaero's folders every 30 seconds, preserves names, coordinates, dimensions and colours, and never edits Xaero's files. Manual import and export still work. Desktop only.
+- **Faster map and cursor.** Tiles, decoded chunks, the structure scan, ore results and the camera now live in a session cache, so switching tabs does not regenerate them. Cursor details come from a cached 16×16 chunk column instead of a new scan, and the coordinate position appears immediately while the biome and height fill in.
+- **2D to 3D zoom hand-off.** Zooming the map to one block per pixel dives toward the map centre for 720 ms and opens the 3D viewer at the same coordinates. The world is not reloaded; the viewer streams around that centre. Settings → Map can turn this off.
+- **Nether portal calculator.** A new page converts both ways at 8:1, floors negative coordinates correctly, shows the exact fractional target, the 257 × 257 search area, the recommended blocks to build on, and an explanation of portal linking and existing-portal priority.
+- **Rendering reference.** The distant terrain and interaction approach was studied from SeedCraft (MIT). No SeedCraft source code or assets are included; the implementation here is WorldLens's own. See `THIRD_PARTY_NOTICES.md`.
+
+Known limits of this release are listed in the README and user guide. The three most important are: distant LOD surfaces use biome colours rather than tiled block textures; Minecraft block models and rotations (and therefore modded models) are still drawn as full cubes; and the companion mod JAR is still not built or tested against a live Minecraft client in this repository.
+
 ## 0.1.0
 
 - Block textures now ship inside WorldLens. The 3D viewer uses a 16×16 pixel-art pack (Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by XSSheep, CC BY 4.0), so it keeps the Minecraft look with no Minecraft installation. Settings → Block textures still switches back to the original WorldLens art.
@@ -44,7 +62,7 @@
 - Fly there in Structures now opens the 3D viewer at the selected feature instead of spawn, keeps the structure card open, and starts the camera beside it. Opening the viewer from the map without a selected structure starts at the map centre instead of spawn.
 - The viewer HUD reports the texture source and has a Trees toggle. The structure panel marks seed-world geodes and mineshafts as approximate.
 
-## 0.1.1
+## 0.1.1 (earlier build, superseded)
 
 - Fixed the macOS build starting with no visible window. The window now opens immediately instead of waiting for a first paint, so a slow or failed renderer can no longer leave WorldLens running in the background with nothing on screen.
 - Startup steps, renderer crashes and page-load failures are written to `~/Library/Logs/WorldLens/main.log`, and a failed load now shows a readable error page instead of an empty window.

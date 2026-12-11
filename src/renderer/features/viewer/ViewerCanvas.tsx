@@ -1,13 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import type { Dimension, StructureMarker, TextureStyle, Waypoint } from '../../../shared/types';
+import type { Dimension, LabelSettings, LivePlayer, StructureMarker, TextureStyle, Waypoint } from '../../../shared/types';
 import { STRUCTURES } from '../../../shared/structures';
+import { api } from '../../platform';
 import { useApp } from '../../state/store';
 import { provider } from '../../world/provider';
 import type { ChunkTerrain } from '../../engine/client';
+import { liveChunkToTerrain } from '../../world/liveChunks';
 import { ViewerControls, type CameraMode } from './controls';
-import { createStructureMarkers, createWaypointMarkers, disposeMarkers, updateLabelScales, type MarkerHandle } from './markers';
+import {
+  createPlayerMarkers,
+  createStructureMarkers,
+  createWaypointMarkers,
+  disposeMarkers,
+  setMarkerLabels,
+  updateLabelScales,
+  type MarkerHandle,
+} from './markers';
 import { buildChunkGeometry, type NeighborChunks } from './terrain';
+import { buildLodGeometry, resampleHeights } from './lod';
+import { isCompleteLiveChunk } from '../../world/liveChunks';
 import { structureDepth } from './features';
 import { loadViewerAtlas, type ViewerAtlas } from './textures';
 
@@ -21,6 +33,18 @@ export interface ViewerStats {
   z: number;
   speed: number;
   mode: CameraMode;
+  /** Verified chunks from the running game that are currently loaded. */
+  verifiedChunks: number;
+  /** Distant LOD tiles and their triangle count. */
+  lodTiles: number;
+  lodTriangles: number;
+}
+
+export interface ViewerHoverBlock {
+  x: number;
+  y: number;
+  z: number;
+  verified: boolean;
 }
 
 export interface TextureInfo {
@@ -35,6 +59,9 @@ interface ViewerProps {
   initialCenter: { x: number; z: number };
   caves: boolean;
   trees: boolean;
+  labels: LabelSettings;
+  structureVisibility: Record<string, boolean>;
+  players: LivePlayer[];
   mode: CameraMode;
   rebuildNonce: number;
   teleport: { x: number; y: number; z: number; nonce: number; near?: boolean } | null;
@@ -43,10 +70,14 @@ interface ViewerProps {
   onStats: (stats: ViewerStats) => void;
   onModeChange: (mode: CameraMode) => void;
   onTextureInfo?: (info: TextureInfo | null) => void;
+  onHoverBlock?: (block: ViewerHoverBlock | null) => void;
 }
 
 interface ViewerApi {
   setWaypoints: (waypoints: Waypoint[]) => void;
+  setPlayers: (players: LivePlayer[]) => void;
+  setLabels: (labels: LabelSettings) => void;
+  setStructureVisibility: (visibility: Record<string, boolean>) => void;
   setCaves: (enabled: boolean) => void;
   setTrees: (enabled: boolean) => void;
   teleport: (x: number, y: number, z: number) => void;
@@ -108,6 +139,9 @@ export function ViewerCanvas({
   initialCenter,
   caves,
   trees,
+  labels,
+  structureVisibility,
+  players,
   mode,
   rebuildNonce,
   teleport,
@@ -116,6 +150,7 @@ export function ViewerCanvas({
   onStats,
   onModeChange,
   onTextureInfo,
+  onHoverBlock,
 }: ViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<ViewerApi | null>(null);
@@ -128,9 +163,12 @@ export function ViewerCanvas({
     onStats,
     onModeChange,
     onTextureInfo,
+    onHoverBlock,
     teleport,
   });
-  propsRef.current = { onCreateWaypoint, onSelectStructure, onStats, onModeChange, onTextureInfo, teleport };
+  propsRef.current = { onCreateWaypoint, onSelectStructure, onStats, onModeChange, onTextureInfo, onHoverBlock, teleport };
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
   const settings = useApp((state) => state.settings);
   const textureStyle = useApp((state) => state.settings.textureStyle);
   const settingsRef = useRef(settings);
@@ -246,7 +284,12 @@ export function ViewerCanvas({
     const solidMeshes: THREE.Mesh[] = [];
     let structureMarkers: MarkerHandle | null = null;
     let waypointMarkers: MarkerHandle | null = null;
-    let structureSprites: THREE.Sprite[] = [];
+    let playerMarkers: MarkerHandle | null = null;
+    let structureSprites: THREE.Object3D[] = [];
+    let currentStructures: StructureMarker[] = [];
+    const verifiedKeys = new Set<string>();
+    const liveRequested = new Map<string, number>();
+    let liveTimer = 0;
     let needsInitialFocus = true;
     let lastStructureFetch = { x: Number.NaN, z: Number.NaN, at: 0 };
     let lastFeatureKey = '';
@@ -309,6 +352,9 @@ export function ViewerCanvas({
       needsInitialFocus = false;
     } else {
       controls.setPosition(center.x, 72, center.z);
+      // The camera is already at the map centre. Do not let the first chunk
+      // move it again; that jumps the view away from the hand-off point.
+      needsInitialFocus = false;
     }
 
     const raycaster = new THREE.Raycaster();
@@ -451,6 +497,9 @@ export function ViewerCanvas({
             window.setTimeout(() => missing.delete(chunkKey), 20000);
             return;
           }
+          // A generated answer that arrives after verified data must not
+          // replace it. Verified blocks win for the life of the view.
+          if (verifiedKeys.has(chunkKey) || chunkData.get(chunkKey)?.verified) return;
           chunkData.set(chunkKey, chunk);
           setError(null);
           rebuildAround(cx, cz);
@@ -479,6 +528,11 @@ export function ViewerCanvas({
           disposeChunkObject(object);
           chunkObjects.delete(chunkKey);
           chunkData.delete(chunkKey);
+          // Forget the marker as well, so a verified chunk is fetched again
+          // from the cached live payload when the camera returns. The chunk
+          // itself is never downgraded to generated terrain.
+          verifiedKeys.delete(chunkKey);
+          liveRequested.delete(chunkKey);
         }
       }
 
@@ -508,6 +562,36 @@ export function ViewerCanvas({
       if (!isSeedWorld) return structure;
       const depth = structureDepth(structure.key, structure.x, structure.z, seed);
       return depth == null ? structure : { ...structure, y: depth };
+    }
+
+    function makeStructureMarkers(list: StructureMarker[]) {
+      disposeMarkers(structureMarkers);
+      const settings = settingsRef.current;
+      structureMarkers = createStructureMarkers(list, {
+        labels: settings.labels.structures,
+        terrain: settings.labels.terrain,
+        visibility: settings.structureVisibility.viewer,
+      });
+      structureSprites = structureMarkers.pickables;
+      scene.add(structureMarkers.group);
+    }
+
+    function makeWaypointMarkers(list: Waypoint[]) {
+      disposeMarkers(waypointMarkers);
+      waypointMarkers = createWaypointMarkers(
+        list.filter((waypoint) => waypoint.dimension === dimension),
+        settingsRef.current.labels.waypoints,
+      );
+      scene.add(waypointMarkers.group);
+    }
+
+    function makePlayerMarkers(list: LivePlayer[]) {
+      disposeMarkers(playerMarkers);
+      playerMarkers = createPlayerMarkers(
+        list.filter((player) => player.dimension === dimension),
+        settingsRef.current.labels.players,
+      );
+      scene.add(playerMarkers.group);
     }
 
     function refreshStructures(force = false) {
@@ -560,11 +644,9 @@ export function ViewerCanvas({
           lastFeatureKey = featureKey;
           geodes = nextGeodes;
           mineshafts = nextShafts;
+          currentStructures = list;
 
-          disposeMarkers(structureMarkers);
-          structureMarkers = createStructureMarkers(list);
-          structureSprites = structureMarkers.pickables;
-          scene.add(structureMarkers.group);
+          makeStructureMarkers(list);
           if (changed) rebuildAll();
         })
         .catch(() => undefined);
@@ -576,9 +658,28 @@ export function ViewerCanvas({
 
     apiRef.current = {
       setWaypoints: (list) => {
-        disposeMarkers(waypointMarkers);
-        waypointMarkers = createWaypointMarkers(list.filter((waypoint) => waypoint.dimension === dimension));
-        scene.add(waypointMarkers.group);
+        makeWaypointMarkers(list);
+      },
+      setPlayers: (list) => {
+        makePlayerMarkers(list);
+      },
+      setLabels: (next) => {
+        // Category switches only touch their own name plates. Markers, depth
+        // stakes and terrain stay exactly as they are.
+        for (const sprite of structureMarkers?.labels ?? []) sprite.userData.categoryOff = !next.structures;
+        for (const sprite of waypointMarkers?.labels ?? []) sprite.userData.categoryOff = !next.waypoints;
+        for (const sprite of playerMarkers?.labels ?? []) sprite.userData.categoryOff = !next.players;
+        setMarkerLabels(structureMarkers, next.structures);
+        setMarkerLabels(waypointMarkers, next.waypoints);
+        setMarkerLabels(playerMarkers, next.players);
+        // Depth stakes are terrain labels: rebuilding the marker group is the
+        // cheapest way to add or remove only those lines.
+        if (next.terrain !== labelsRef.current.terrain) makeStructureMarkers(currentStructures);
+        hoverBox.visible = false;
+      },
+      setStructureVisibility: () => {
+        // Filter the existing marker list; never ask the generator again.
+        makeStructureMarkers(currentStructures);
       },
       setCaves: (enabled) => {
         if (cavesEnabled === enabled) return;
@@ -601,15 +702,295 @@ export function ViewerCanvas({
       lock: () => controls.requestLook(),
     };
     apiRef.current.setWaypoints(waypoints);
+    apiRef.current.setPlayers(players);
+
+    // ---- Distant terrain (LOD) -----------------------------------------
+    // Full-detail chunks cover a circle of `renderDistance` chunks. Beyond
+    // that, two coarser rings continue the same surface heights and biome
+    // colours out to the configured far distance. Cells inside the full
+    // detail circle are skipped so the two representations do not overlap.
+    interface LodTile {
+      mesh: THREE.Mesh;
+      water?: THREE.Mesh;
+      solidMaterial: THREE.MeshLambertMaterial;
+      waterMaterial: THREE.MeshLambertMaterial;
+      triangles: number;
+      addedAt: number;
+      camX: number;
+      camZ: number;
+      level: number;
+      near: number;
+    }
+    const lodTiles = new Map<string, LodTile>();
+    const lodInFlight = new Set<string>();
+    let lodTriangles = 0;
+    let lodDead = false;
+    const LOD_TILE = 512;
+    // Both bands use the same tile grid, so a tile belongs to exactly one
+    // level and the two never draw the same ground. The 4-block cells of the
+    // full-detail chunks meet the 8-block ring at the inner edge.
+    const LOD_SPLIT = 1000;
+    const LOD_BANDS = [
+      { level: 1, cellBlocks: 8, tileBlocks: LOD_TILE, cells: 64, maxDistance: LOD_SPLIT },
+      { level: 2, cellBlocks: 16, tileBlocks: LOD_TILE, cells: 32, maxDistance: Infinity },
+    ];
+
+    function lodKey(level: number, tx: number, tz: number) {
+      return `${level}:${tx}:${tz}`;
+    }
+
+    function disposeLodTile(tile: LodTile) {
+      tile.mesh.geometry.dispose();
+      tile.solidMaterial.dispose();
+      tile.mesh.removeFromParent();
+      if (tile.water) {
+        tile.water.geometry.dispose();
+        tile.waterMaterial.dispose();
+        tile.water.removeFromParent();
+      }
+      lodTriangles -= tile.triangles;
+    }
+
+    function requestLodTile(level: number, tx: number, tz: number, near: number) {
+      const band = LOD_BANDS.find((entry) => entry.level === level);
+      if (!band) return;
+      const key = lodKey(level, tx, tz);
+      if (lodTiles.has(key) || lodInFlight.has(key)) return;
+      lodInFlight.add(key);
+      const originX = tx * band.tileBlocks;
+      const originZ = tz * band.tileBlocks;
+      const samples = band.tileBlocks / 4;
+      const camX = camera.position.x;
+      const camZ = camera.position.z;
+      void Promise.all([
+        world.heights(Math.floor(originX / 4), Math.floor(originZ / 4), samples, samples),
+        world.biomes(originX, originZ, samples, samples),
+      ])
+        .then(([heights, biomes]) => {
+          lodInFlight.delete(key);
+          if (!alive || lodDead || lodTiles.has(key)) return;
+          const stride = band.cellBlocks / 4;
+          const cellHeights = resampleHeights(heights, samples, band.cells, stride);
+          const cellBiomes = new Int32Array(band.cells * band.cells);
+          for (let z = 0; z < band.cells; z++) {
+            for (let x = 0; x < band.cells; x++) {
+              const sx = Math.min(samples - 1, x * stride);
+              const sz = Math.min(samples - 1, z * stride);
+              cellBiomes[z * band.cells + x] = biomes[sz * samples + sx] ?? -1;
+            }
+          }
+          const geometry = buildLodGeometry({
+            heights: cellHeights,
+            biomes: cellBiomes,
+            biomeColors: world.biomeColors,
+            cells: band.cells,
+            cellBlocks: band.cellBlocks,
+            originX,
+            originZ,
+            seaLevel: 63,
+            skirt: band.level === 1 ? 20 : 36,
+            skipCell: (wx, wz) => Math.hypot(wx - camX, wz - camZ) < near - 8,
+          });
+          if (geometry.triangles === 0) return;
+          const tile: LodTile = {
+            mesh: new THREE.Mesh(),
+            solidMaterial: new THREE.MeshLambertMaterial({
+              vertexColors: true,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0,
+            }),
+            waterMaterial: new THREE.MeshLambertMaterial({
+              vertexColors: true,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+            }),
+            triangles: geometry.triangles,
+            addedAt: performance.now(),
+            camX,
+            camZ,
+            level,
+            near,
+          };
+          if (geometry.solid) {
+            const buffer = new THREE.BufferGeometry();
+            buffer.setAttribute('position', new THREE.BufferAttribute(geometry.solid.positions, 3));
+            buffer.setAttribute('normal', new THREE.BufferAttribute(geometry.solid.normals, 3));
+            buffer.setAttribute('color', new THREE.BufferAttribute(geometry.solid.colors, 3));
+            buffer.computeBoundingSphere();
+            tile.mesh.geometry = buffer;
+            tile.mesh.material = tile.solidMaterial;
+            scene.add(tile.mesh);
+          }
+          if (geometry.water) {
+            const buffer = new THREE.BufferGeometry();
+            buffer.setAttribute('position', new THREE.BufferAttribute(geometry.water.positions, 3));
+            buffer.setAttribute('normal', new THREE.BufferAttribute(geometry.water.normals, 3));
+            buffer.setAttribute('color', new THREE.BufferAttribute(geometry.water.colors, 3));
+            buffer.computeBoundingSphere();
+            const mesh = new THREE.Mesh(buffer, tile.waterMaterial);
+            mesh.renderOrder = 1;
+            scene.add(mesh);
+            tile.water = mesh;
+          }
+          if (!tile.mesh.geometry.attributes.position) {
+            tile.solidMaterial.dispose();
+            tile.waterMaterial.dispose();
+            return;
+          }
+          lodTiles.set(key, tile);
+          lodTriangles += geometry.triangles;
+        })
+        .catch(() => {
+          lodInFlight.delete(key);
+        });
+    }
+
+    function planLod() {
+      const perf = settingsRef.current.performance;
+      if (!perf.distantTerrain || world.kind !== 'seed' || dimension !== 'overworld') {
+        for (const tile of lodTiles.values()) disposeLodTile(tile);
+        lodTiles.clear();
+        return;
+      }
+      const near = Math.max(32, Math.min(16, perf.renderDistance) * 16);
+      const far = Math.max(512, Math.min(4096, perf.farDistance));
+      const camX = camera.position.x;
+      const camZ = camera.position.z;
+      const desired = new Set<string>();
+      for (const band of LOD_BANDS) {
+        if (band.level === 2 && perf.lodLevels < 2) continue;
+        const reach = Math.min(far, band.maxDistance);
+        const minTile = Math.floor((Math.min(camX, camZ) - reach) / band.tileBlocks) - 1;
+        const maxTile = Math.floor((Math.max(camX, camZ) + reach) / band.tileBlocks) + 1;
+        for (let tx = minTile; tx <= maxTile; tx++) {
+          for (let tz = minTile; tz <= maxTile; tz++) {
+            const centreX = (tx + 0.5) * band.tileBlocks;
+            const centreZ = (tz + 0.5) * band.tileBlocks;
+            const distance = Math.hypot(centreX - camX, centreZ - camZ);
+            if (distance > reach) continue;
+            // The split is by tile centre, so each square has one LOD level.
+            if (band.level === 1 && distance > LOD_SPLIT) continue;
+            if (band.level === 2 && distance <= LOD_SPLIT) continue;
+            const half = band.tileBlocks * 0.72;
+            // A tile that sits entirely inside full detail would only fight
+            // with the chunk meshes. Keep the ones that meet the ring.
+            if (distance + half < near) continue;
+            desired.add(lodKey(band.level, tx, tz));
+          }
+        }
+      }
+      for (const [key, tile] of lodTiles) {
+        const moved = Math.hypot(camera.position.x - tile.camX, camera.position.z - tile.camZ);
+        if (!desired.has(key) || moved > 160 || Math.abs(tile.near - near) > 32) {
+          disposeLodTile(tile);
+          lodTiles.delete(key);
+        }
+      }
+      const pending = [...desired]
+        .filter((key) => !lodTiles.has(key) && !lodInFlight.has(key))
+        .map((key) => {
+          const [level, tx, tz] = key.split(':').map(Number);
+          const distance = Math.hypot((tx + 0.5) * LOD_TILE - camera.position.x, (tz + 0.5) * LOD_TILE - camera.position.z);
+          return { level, tx, tz, distance };
+        })
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, 24);
+      for (let i = 0; i < Math.min(2, pending.length); i++) {
+        requestLodTile(pending[i].level, pending[i].tx, pending[i].tz, near);
+      }
+    }
+
+    // ---- Verified live chunks -------------------------------------------
+    // The companion mod answers chunk requests with real block data. A
+    // verified chunk replaces the generated one and is never overwritten by
+    // prediction again, for as long as this view is open.
+    async function syncLiveChunks() {
+      if (!alive) return;
+      let status;
+      try {
+        status = await api.getLiveStatus();
+      } catch {
+        return;
+      }
+      if (!status?.paired || !status.world) return;
+      const liveDimension = status.world.dimension;
+      if (liveDimension !== dimension) return;
+      const liveSeed = status.world.seed;
+      if (!liveSeed || String(liveSeed) !== String(seed)) return;
+      const centreCx = Math.floor(camera.position.x / 16);
+      const centreCz = Math.floor(camera.position.z / 16);
+      const radius = 2;
+      const candidates: { cx: number; cz: number }[] = [];
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          const cx = centreCx + dx;
+          const cz = centreCz + dz;
+          const key = `${cx},${cz}`;
+          if (verifiedKeys.has(key)) continue;
+          const chunk = chunkData.get(key);
+          if (chunk?.verified) {
+            verifiedKeys.add(key);
+            continue;
+          }
+          candidates.push({ cx, cz });
+        }
+      }
+      if (!candidates.length) return;
+      const now = Date.now();
+      const fresh = candidates.filter((entry) => {
+        const key = `${entry.cx},${entry.cz}`;
+        const last = liveRequested.get(key) ?? 0;
+        return now - last > 8000;
+      });
+      if (fresh.length) {
+        for (const entry of fresh.slice(0, 16)) liveRequested.set(`${entry.cx},${entry.cz}`, now);
+        void api.requestLiveChunks(dimension, fresh.slice(0, 16)).catch(() => {});
+      }
+      let merged = 0;
+      for (const entry of candidates.slice(0, 6)) {
+        let live;
+        try {
+          live = await api.liveChunk(entry.cx, entry.cz, dimension);
+        } catch {
+          live = null;
+        }
+        if (!live || !alive || !isCompleteLiveChunk(live)) continue;
+        try {
+          let biomeIndex = -1;
+          try {
+            const biome = await world.biomeAt(dimension, entry.cx * 16 + 8, 64, entry.cz * 16 + 8);
+            biomeIndex = biome?.id ?? -1;
+          } catch {
+            biomeIndex = -1;
+          }
+          const chunk = liveChunkToTerrain(live, { biomeIndex });
+          chunkData.set(`${entry.cx},${entry.cz}`, chunk);
+          verifiedKeys.add(`${entry.cx},${entry.cz}`);
+          rebuildAround(entry.cx, entry.cz);
+          merged++;
+          if (merged >= 2) break;
+        } catch {
+          /* an incomplete payload leaves the generated chunk in place */
+        }
+      }
+    }
+
+    liveTimer = window.setInterval(() => void syncLiveChunks(), 3500);
+    void syncLiveChunks();
 
     let pointerTimer = 0;
     const onPointerMove = (event: PointerEvent) => {
       if (pointerTimer || document.pointerLockElement === canvas) return;
       pointerTimer = window.setTimeout(() => {
         pointerTimer = 0;
+        if (document.pointerLockElement === canvas) return;
         const hit = raycast(event.clientX, event.clientY, solidMeshes)[0];
         if (!hit) {
           hoverBox.visible = false;
+          propsRef.current.onHoverBlock?.(null);
           return;
         }
         const chunkX = Math.floor(hit.point.x / 16);
@@ -617,11 +998,24 @@ export function ViewerCanvas({
         const data = chunkData.get(key(chunkX, chunkZ));
         if (!data) {
           hoverBox.visible = false;
+          propsRef.current.onHoverBlock?.(null);
           return;
         }
         hoverBox.box.min.set(chunkX * 16, data.minY, chunkZ * 16);
         hoverBox.box.max.set(chunkX * 16 + 16, data.minY + data.height, chunkZ * 16 + 16);
-        hoverBox.visible = true;
+        hoverBox.visible = labelsRef.current.terrain;
+        if (labelsRef.current.blocks) {
+          const normal = hit.face?.normal ?? new THREE.Vector3(0, 1, 0);
+          const point = hit.point.clone().addScaledVector(normal, -0.01);
+          propsRef.current.onHoverBlock?.({
+            x: Math.floor(point.x),
+            y: Math.floor(point.y),
+            z: Math.floor(point.z),
+            verified: Boolean(data.verified),
+          });
+        } else {
+          propsRef.current.onHoverBlock?.(null);
+        }
       }, 90);
     };
     canvas.addEventListener('pointermove', onPointerMove);
@@ -699,6 +1093,8 @@ export function ViewerCanvas({
     let lastCameraSpeedSetting = settingsRef.current.cameraSpeed;
 
     const emitStats = () => {
+      let verified = 0;
+      for (const chunkKey of verifiedKeys) if (chunkObjects.has(chunkKey)) verified++;
       propsRef.current.onStats({
         chunks: chunkObjects.size,
         triangles: totalTriangles,
@@ -709,8 +1105,13 @@ export function ViewerCanvas({
         z: camera.position.z,
         speed: controls.speed,
         mode: controls.mode,
+        verifiedChunks: verified,
+        lodTiles: lodTiles.size,
+        lodTriangles,
       });
     };
+
+    let lodClock = 0;
 
     const frame = (now: number) => {
       if (!alive) return;
@@ -745,6 +1146,11 @@ export function ViewerCanvas({
         planChunks();
         refreshStructures();
       }
+      lodClock += dt;
+      if (lodClock > 0.5) {
+        lodClock = 0;
+        planLod();
+      }
       processQueue();
       processDirty();
 
@@ -759,18 +1165,31 @@ export function ViewerCanvas({
           mesh.receiveShadow = perf.shadows;
         }
       }
+      // Fog must reach past the distant ring, or the LOD terrain is painted
+      // fully fogged and looks like a flat band on the horizon.
+      const fogNear = perf.renderDistance * 10;
+      const fogFar = perf.distantTerrain ? Math.max(perf.renderDistance * 22, perf.farDistance) : perf.renderDistance * 22;
       if (perf.fog && !scene.fog) {
-        scene.fog = new THREE.Fog(HORIZON[dimension], perf.renderDistance * 10, perf.renderDistance * 22);
+        scene.fog = new THREE.Fog(HORIZON[dimension], fogNear, fogFar);
       } else if (!perf.fog && scene.fog) {
         scene.fog = null;
       } else if (scene.fog instanceof THREE.Fog) {
-        scene.fog.near = perf.renderDistance * 10;
-        scene.fog.far = perf.renderDistance * 22;
+        scene.fog.near = fogNear;
+        scene.fog.far = fogFar;
+      }
+
+      // New LOD tiles fade in over half a second instead of popping in.
+      for (const tile of lodTiles.values()) {
+        const age = (now - tile.addedAt) / 600;
+        const opacity = Math.min(1, Math.max(0, age));
+        tile.solidMaterial.opacity = opacity;
+        tile.waterMaterial.opacity = opacity * 0.82;
+        if (opacity >= 1 && tile.solidMaterial.transparent) tile.solidMaterial.transparent = false;
       }
 
       sun.position.set(camera.position.x + 120, camera.position.y + 220, camera.position.z + 80);
       sun.target.position.copy(camera.position);
-      updateLabelScales([structureMarkers, waypointMarkers], camera.position);
+      updateLabelScales([structureMarkers, waypointMarkers, playerMarkers], camera.position);
 
       renderer.render(scene, camera);
       frames++;
@@ -796,11 +1215,18 @@ export function ViewerCanvas({
       setLocked(false);
       if (document.pointerLockElement === canvas) document.exitPointerLock();
       controls.dispose();
+      lodDead = true;
+      window.clearInterval(liveTimer);
+      for (const tile of lodTiles.values()) disposeLodTile(tile);
+      lodTiles.clear();
       for (const object of chunkObjects.values()) disposeChunkObject(object);
       chunkObjects.clear();
       chunkData.clear();
+      verifiedKeys.clear();
       disposeMarkers(structureMarkers);
       disposeMarkers(waypointMarkers);
+      disposeMarkers(playerMarkers);
+      propsRef.current.onHoverBlock?.(null);
       atlas?.dispose();
       solidMaterial.dispose();
       waterMaterial.dispose();
@@ -821,6 +1247,18 @@ export function ViewerCanvas({
   useEffect(() => {
     apiRef.current?.setWaypoints(waypoints);
   }, [waypoints]);
+
+  useEffect(() => {
+    apiRef.current?.setPlayers(players);
+  }, [players]);
+
+  useEffect(() => {
+    apiRef.current?.setLabels(labels);
+  }, [labels]);
+
+  useEffect(() => {
+    apiRef.current?.setStructureVisibility(structureVisibility);
+  }, [structureVisibility]);
 
   // Switching texture style in Settings repaints the open scene in place; the
   // world, camera and loaded chunks stay where they are.

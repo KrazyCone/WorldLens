@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { OpenFileOptions, SaveFileOptions, SystemSpecs, WorldLensApi } from '../shared/api';
 import type {
   Dimension,
+  LiveChunk,
   LiveStatus,
   UpdateStatus,
   Waypoint,
@@ -52,6 +53,11 @@ const api: WorldLensApi = {
   getLiveStatus: () => ipcRenderer.invoke('live:status'),
   onLiveState: (callback: (status: LiveStatus) => void) => subscribe('live:state', callback),
   pushLiveWaypoints: (waypoints) => ipcRenderer.invoke('live:waypoints', waypoints),
+  liveChunk: (cx: number, cz: number, dimension: Dimension) =>
+    ipcRenderer.invoke('live:chunk', cx, cz, dimension) as Promise<LiveChunk | null>,
+  requestLiveChunks: (dimension: Dimension, chunks: { cx: number; cz: number }[]) =>
+    ipcRenderer.invoke('live:request-chunks', dimension, chunks),
+  xaeroSync: (path?: string) => ipcRenderer.invoke('xaero:sync', path),
   onNavigate: (callback: (route: string) => void) => subscribe('navigate', callback),
 };
 

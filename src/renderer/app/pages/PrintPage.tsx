@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ImportedChunkSummary } from '../../../shared/types';
+import type { ImportedChunkSummary, LiveChunk, LiveStatus } from '../../../shared/types';
+import { isCompleteLiveChunk, liveChunkToTerrain } from '../../world/liveChunks';
+
+const DIM_LABEL: Record<string, string> = { overworld: 'Overworld', nether: 'Nether', end: 'The End' };
+
+/** The live bridge method lands with the companion-mod changes; keep this page buildable while it does. */
+type LiveChunkApi = {
+  liveChunk?: (cx: number, cz: number, dimension: 'overworld' | 'nether' | 'end') => Promise<LiveChunk | null>;
+};
 import { Icon } from '../../components/Icon';
 import { Badge, Button, Field, KeyValue, NumberInput, Panel, ProgressBar, Select, Slider, TextInput, Toggle } from '../../components/ui';
 import type { ChunkTerrain } from '../../engine/client';
@@ -9,6 +17,7 @@ import { PrintPreview } from '../../features/print/PrintPreview';
 import { ChunkGrid } from '../../features/print/ChunkGrid';
 import type { ExportFormatId, MeshData, MeshValidation, VoxelWorld, ColumnPalette } from '../../features/print/types';
 import { validateMesh } from '../../features/print/validate';
+import { printWorldPlan } from '../../features/print/source';
 import { buildVoxelWorld, parseHexColor, planSplit, splitWorld } from '../../features/print/voxels';
 import { api, desktop } from '../../platform';
 import { useApp } from '../../state/store';
@@ -138,6 +147,8 @@ export function PrintPage({ navigate }: PageProps) {
   const world = useApp((state) => state.world);
   const printer = useApp((state) => state.settings.printer);
   const toast = useApp((state) => state.toast);
+  const startSeedWorld = useApp((state) => state.startSeedWorld);
+  const setDimension = useApp((state) => state.setDimension);
   const dimension = world.dimension;
 
   // The typed block coordinates are the model centre. The chunk grid, the
@@ -178,7 +189,10 @@ export function PrintPage({ navigate }: PageProps) {
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [wireframe, setWireframe] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
+  const [verifiedCount, setVerifiedCount] = useState(0);
 
+  const verifiedRef = useRef<Map<string, LiveChunk>>(new Map());
   const worldRef = useRef<VoxelWorld | null>(null);
   const summariesRef = useRef<Map<string, ImportedChunkSummary | null>>(new Map());
   const cancelRef = useRef(false);
@@ -196,6 +210,89 @@ export function PrintPage({ navigate }: PageProps) {
         .sort((a, b) => a.cz - b.cz || a.cx - b.cx),
     [selected],
   );
+
+  const liveApi = api as typeof api & LiveChunkApi;
+  const liveWorld = liveStatus?.world;
+  const liveConnected = Boolean(liveStatus?.paired);
+  const liveSeedMatches = Boolean(
+    liveConnected &&
+      liveWorld?.seed &&
+      world.seed &&
+      String(liveWorld.seed).trim() === String(world.seed).trim(),
+  );
+  const liveSource = liveConnected && (liveSeedMatches || world.record?.source === 'live');
+  const sourceName = world.record?.name ?? (world.kind === 'seed' ? `Seed ${world.seed}` : 'Open world');
+  const sourceKind = liveSource ? 'Live Minecraft' : world.kind === 'import' ? 'Imported save' : 'Seed world';
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getLiveStatus()
+      .then((status) => {
+        if (alive) setLiveStatus(status);
+      })
+      .catch(() => {});
+    const off = api.onLiveState((status) => {
+      if (alive) setLiveStatus(status);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  // Follow the world that is open in Minecraft. Printing invented blocks for
+  // an area the player explored would be misleading, so the page reopens the
+  // live seed at the player's position before it loads any chunks. Servers
+  // without a seed keep the WorldLens world; there is nothing to generate.
+  const liveSwitch = useRef('');
+  useEffect(() => {
+    const plan = printWorldPlan(world, liveStatus);
+    if (!plan) return;
+    const key = `${plan.seed}:${plan.version}:${plan.dimension}:${plan.center?.x ?? ''},${plan.center?.z ?? ''}`;
+    if (liveSwitch.current === key) return;
+    liveSwitch.current = key;
+    if (plan.reopen) {
+      void startSeedWorld(plan.seed, plan.version, `Live world ${plan.seed}`, {
+        center: plan.center,
+        dimension: plan.dimension,
+      }).then(() => toast(`3D printing follows the open Minecraft world, seed ${plan.seed}.`, 'info'));
+    } else {
+      setDimension(plan.dimension);
+      toast(`3D printing follows the Minecraft dimension: ${plan.dimension}.`, 'info');
+    }
+    // Only a new live world or a dimension change triggers a switch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveStatus?.paired, liveStatus?.world?.seed, liveStatus?.world?.version, liveStatus?.world?.dimension, world.kind, world.seed, world.version, world.dimension]);
+
+  /** Pull verified chunks for the given list. Returns how many arrived. */
+  async function fetchLiveChunks(target: Map<string, LiveChunk>, list: { cx: number; cz: number }[]) {
+    if (!liveSource || !liveApi.liveChunk || !list.length) return 0;
+    let added = 0;
+    const results = await Promise.all(
+      list.map((chunk) =>
+        liveApi
+          .liveChunk!(chunk.cx, chunk.cz, dimension)
+          .then((live) => (live && live.dimension === dimension ? live : null))
+          .catch(() => null),
+      ),
+    );
+    results.forEach((live, index) => {
+      if (!live || !isCompleteLiveChunk(live)) return;
+      target.set(`${list[index].cx},${list[index].cz}`, live);
+      added++;
+    });
+    return added;
+  }
+
+  function convertLive(live: LiveChunk): ChunkTerrain | null {
+    try {
+      if (!isCompleteLiveChunk(live)) return null;
+      return liveChunkToTerrain(live);
+    } catch {
+      return null;
+    }
+  }
 
   const selectionKey = useMemo(() => selectedList.map((c) => `${c.cx},${c.cz}`).sort().join('|'), [selectedList]);
   const selectionDirty = chunks.length > 0 && selectionKey !== loadedKey;
@@ -288,6 +385,9 @@ export function PrintPage({ navigate }: PageProps) {
     setBuildError(null);
     cancelRef.current = false;
     const collected: ChunkTerrain[] = [];
+    const verified = new Map<string, LiveChunk>();
+    verifiedRef.current = verified;
+    setVerifiedCount(0);
     const summaries = new Map<string, ImportedChunkSummary | null>();
     try {
       const batchSize = 4;
@@ -300,7 +400,25 @@ export function PrintPage({ navigate }: PageProps) {
         }
         const batch = list.slice(index, index + batchSize);
         const data = await p.terrain(dimension, batch);
-        collected.push(...data);
+        const dataByKey = new Map(data.map((chunk) => [`${chunk.cx},${chunk.cz}`, chunk]));
+        await fetchLiveChunks(verified, batch);
+        if (loadId !== loadIdRef.current) return;
+        for (const position of batch) {
+          const key = `${position.cx},${position.cz}`;
+          const live = verified.get(key);
+          // Verified blocks replace generated blocks for the same chunk. If the
+          // mod sent a chunk the generator could not make, use it as well.
+          const converted = live ? convertLive(live) : null;
+          if (converted) {
+            collected.push(converted);
+            continue;
+          }
+          // A payload that cannot be decoded must not count as verified data.
+          if (live) verified.delete(key);
+          const generated = dataByKey.get(key);
+          if (generated) collected.push(generated);
+        }
+        setVerifiedCount(verified.size);
         if (p.kind === 'import' && p.chunkSummary) {
           for (const chunk of batch) {
             summaries.set(`${chunk.cx},${chunk.cz}`, await p.chunkSummary(chunk.cx, chunk.cz));
@@ -344,11 +462,18 @@ export function PrintPage({ navigate }: PageProps) {
       }
       const range = { min: minY, max: maxY, surfaceMin, surfaceMax };
       setDataRange(range);
-      setYMin(Math.max(minY, Math.round(surfaceMin) - 32));
-      setYMax(Math.min(maxY, Math.round(surfaceMax) + 6));
+      // Every block of the selected area is in the model by default. The
+      // surface preset is there when a smaller ornament is wanted.
+      setYMin(minY);
+      setYMax(maxY);
       setChunks(collected);
       setLoadedKey(list.map((c) => `${c.cx},${c.cz}`).sort().join('|'));
-      setMessage(null);
+      const missingChunks = list.length - collected.length;
+      setMessage(
+        missingChunks > 0
+          ? `${missingChunks} selected chunk${missingChunks === 1 ? ' has' : 's have'} no readable data and are not in this model.`
+          : null,
+      );
     } catch (error) {
       if (loadId !== loadIdRef.current) return;
       setMessage(error instanceof Error ? error.message : 'Could not load those chunks.');
@@ -413,6 +538,78 @@ export function PrintPage({ navigate }: PageProps) {
       if (id === buildIdRef.current) setBuilding(false);
     }
   }
+
+  // A new open world must not keep the previous world's model or verified flags.
+  const worldIdentity = `${world.record?.id ?? 'none'}:${world.seed}`;
+  const lastWorldIdentity = useRef(worldIdentity);
+  useEffect(() => {
+    if (lastWorldIdentity.current === worldIdentity) return;
+    lastWorldIdentity.current = worldIdentity;
+    autoLoadedRef.current = '';
+    verifiedRef.current.clear();
+    setVerifiedCount(0);
+    setChunks([]);
+    setLoadedKey('');
+    setMesh(null);
+    setValidation(null);
+    worldRef.current = null;
+    const x = Math.round(world.center.x);
+    const z = Math.round(world.center.z);
+    setCentreX(String(x));
+    setCentreZ(String(z));
+    lastCentre.current = { x, z };
+    const center = { cx: Math.floor(x / 16), cz: Math.floor(z / 16) };
+    const list = defaultSelection(center, 4);
+    setSelected(new Set(list.map((c) => `${c.cx},${c.cz}`)));
+    autoLoadedRef.current = dimension;
+    void loadChunks(list);
+    // The world identity is the trigger; loadChunks reads the current closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [worldIdentity]);
+
+  // If the bridge connects or disconnects, rebuild from the correct source.
+  // Keeping verified chunks after a disconnect would claim live data that is
+  // no longer flowing, and keeping generated chunks after a connect would
+  // ignore the verified blocks that just became available.
+  const lastLiveSource = useRef(liveSource);
+  useEffect(() => {
+    if (lastLiveSource.current === liveSource) return;
+    lastLiveSource.current = liveSource;
+    if (!chunks.length) return;
+    void loadChunks(chunks.map((chunk) => ({ cx: chunk.cx, cz: chunk.cz })));
+    // Only a source change reloads; chunks are read at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSource]);
+
+  // New verified blocks can arrive while the page is open. Replace those
+  // chunks in place, without reloading generated chunks or resetting the view.
+  const liveTick = liveStatus?.lastUpdate ?? 0;
+  useEffect(() => {
+    if (!liveSource || !chunks.length) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const next = new Map(verifiedRef.current);
+        const added = await fetchLiveChunks(next, chunks.map((chunk) => ({ cx: chunk.cx, cz: chunk.cz })));
+        if (!added) return;
+        // Only count chunks whose block payload decodes. A corrupt or partial
+        // message must not be reported as verified data.
+        const usable = new Map<string, LiveChunk>();
+        for (const [key, live] of next) if (convertLive(live)) usable.set(key, live);
+        if (usable.size === verifiedRef.current.size && added === 0) return;
+        verifiedRef.current = usable;
+        setVerifiedCount(usable.size);
+        setChunks((previous) =>
+          previous.map((chunk) => {
+            const live = usable.get(`${chunk.cx},${chunk.cz}`);
+            return live ? convertLive(live) ?? chunk : chunk;
+          }),
+        );
+      })();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // liveTick changes when the mod sends fresh data; chunks are read inside.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveTick, liveSource, loadedKey]);
 
   useEffect(() => {
     if (autoLoadedRef.current === dimension) return;
@@ -586,6 +783,35 @@ export function PrintPage({ navigate }: PageProps) {
 
   return (
     <div className="print-page">
+      <div className="print-source-bar">
+        <div className="print-source-main">
+          <span className="print-source-icon">
+            <Icon name={liveSource ? 'plug' : world.kind === 'import' ? 'folder' : 'compass'} size={16} />
+          </span>
+          <div style={{ minWidth: 0 }}>
+            <div className="print-source-title">{sourceName}</div>
+            <div className="print-source-sub">
+              {sourceKind} · Java {world.record?.version ?? 'unknown'} · {DIM_LABEL[dimension] ?? dimension}
+              {' · '}seed {world.seed || 'unknown'}
+            </div>
+          </div>
+        </div>
+        <Badge tone={liveSource ? 'accent' : undefined}>{sourceKind}</Badge>
+        {chunks.length > 0 && (
+          <Badge tone={verifiedCount === chunks.length ? 'accent' : verifiedCount > 0 ? 'warn' : undefined}>
+            {verifiedCount} of {chunks.length} chunks verified
+          </Badge>
+        )}
+        <div className="spacer" />
+        <span className="tiny faint print-source-note">
+          {liveSource
+            ? 'Verified blocks from the companion mod replace generated blocks in explored chunks.'
+            : liveConnected
+              ? 'The companion mod is connected to a different world; this model uses the open world.'
+              : 'Generated/imported data. No live Minecraft blocks are claimed.'}
+        </span>
+      </div>
+
       <aside className="print-side">
         <Panel title="Chunk selection" actions={<Badge tone={selectionDirty ? 'warn' : undefined}>{selected.size} chunks</Badge>}>
           <div className="grid" style={{ gap: 10 }}>
@@ -704,6 +930,11 @@ export function PrintPage({ navigate }: PageProps) {
               <Button size="sm" onClick={applyFullPreset}>Full column</Button>
             </div>
             <div className="hint">Loaded range {dataRange.min}…{dataRange.max}. Surface {Math.round(dataRange.surfaceMin)}…{Math.round(dataRange.surfaceMax)}.</div>
+            <div className="hint">
+              Every block inside the chosen Y range is included: caves, overhangs, ores, buildings, water and lava. A load
+              starts at the full world height, so nothing is skipped because it is under the surface. Use Surface only to
+              trim the model.
+            </div>
           </div>
         </Panel>
       </aside>
@@ -714,6 +945,9 @@ export function PrintPage({ navigate }: PageProps) {
             <Badge tone="accent">{extruding}</Badge>
             {validation && <Badge tone={validation.ok ? 'accent' : 'danger'}>{validation.ok ? 'closed mesh' : 'invalid mesh'}</Badge>}
             {plan && plan.count > 1 && <Badge tone="warn">{plan.count} pieces</Badge>}
+            <Badge title="Blocks from the companion mod versus generated or imported blocks">
+              {liveSource ? 'Live' : 'Offline'} · {sourceName} · {verifiedCount}/{chunks.length || selected.size} verified
+            </Badge>
           </div>
           <div className="spacer" />
           <Button size="sm" variant="ghost" icon="maximize" onClick={() => setResetSignal((value) => value + 1)}>Reset view</Button>
@@ -723,6 +957,10 @@ export function PrintPage({ navigate }: PageProps) {
         </div>
         <div className="print-canvas">
           <PrintPreview mesh={mesh} scale={exportScale} bed={bed} wireframe={wireframe} resetSignal={resetSignal} />
+          <div className={`print-source-chip mono${liveSource ? ' live' : ''}`}>
+            <span className="dot" />
+            {sourceName} · {sourceKind} · {verifiedCount}/{chunks.length || selected.size} verified
+          </div>
           {(building || loading) && (
             <div className="print-overlay">
               <span className="spinner" />

@@ -55,6 +55,7 @@ const paths: Record<string, string[]> = {
   clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
   box: ['m21 8-9-5-9 5 9 5z', 'M3 8v8l9 5 9-5V8', 'M12 13v8'],
   wand: ['m15 4 5 5L8 21l-5-5z', 'm6 3 1 2 2 1-2 1-1 2-1-2-2-1 2-1z'],
+  portal: ['M12 3a7 9 0 0 0-7 9 7 9 0 0 0 14 0 7 9 0 0 0-14 0', 'M12 7v10', 'M9 12h6'],
 };
 
 export type IconName = keyof typeof paths;

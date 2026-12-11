@@ -62,7 +62,7 @@ const idleUpdate: UpdateStatus = { state: 'idle' };
 const idleLive: LiveStatus = { running: false, port: 0, paired: false, players: [] };
 
 const browserApi: WorldLensApi = {
-  version: '0.1.0',
+  version: '0.1.1',
   platform: 'web',
   rendererReady: () => {},
   hardware: async () => detectHardware(),
@@ -127,6 +127,9 @@ const browserApi: WorldLensApi = {
   getLiveStatus: async () => idleLive,
   onLiveState: () => () => {},
   pushLiveWaypoints: async () => {},
+  liveChunk: async () => null,
+  requestLiveChunks: async () => {},
+  xaeroSync: async () => null,
   onNavigate: () => () => {},
 };
 

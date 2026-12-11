@@ -18,6 +18,7 @@ const StructuresPage = lazy(() => import('./pages/StructuresPage').then((module)
 const PrintPage = lazy(() => import('./pages/PrintPage').then((module) => ({ default: module.PrintPage })));
 const WaypointsPage = lazy(() => import('./pages/WaypointsPage').then((module) => ({ default: module.WaypointsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
+const PortalPage = lazy(() => import('../features/portal/PortalPage').then((module) => ({ default: module.PortalPage })));
 
 export type Route =
   | 'dashboard'
@@ -26,6 +27,7 @@ export type Route =
   | 'xray'
   | 'structures'
   | 'print'
+  | 'portal'
   | 'waypoints'
   | 'live'
   | 'settings';
@@ -37,6 +39,7 @@ const ROUTES: { id: Route; label: string; icon: string; section: string; require
   { id: 'xray', label: 'X-ray & Ores', icon: 'gem', section: 'Analyze', requiresWorld: true },
   { id: 'structures', label: 'Structures', icon: 'castle', section: 'Analyze', requiresWorld: true },
   { id: 'print', label: '3D Printing', icon: 'printer', section: 'Create', requiresWorld: true },
+  { id: 'portal', label: 'Portal Calculator', icon: 'portal', section: 'Create' },
   { id: 'waypoints', label: 'Waypoints', icon: 'pin', section: 'Organize', requiresWorld: true },
   { id: 'live', label: 'Live Minecraft', icon: 'plug', section: 'Connect' },
   { id: 'settings', label: 'Settings', icon: 'settings', section: 'System' },
@@ -49,6 +52,7 @@ const TITLES: Record<Route, string> = {
   xray: 'X-ray & Ore Finder',
   structures: 'Structures',
   print: '3D Printing',
+  portal: 'Nether Portal Calculator',
   waypoints: 'Waypoints',
   live: 'Live Minecraft',
   settings: 'Settings',
@@ -178,6 +182,12 @@ export function App() {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
       if (event.key === 'F5' || event.key === 'F12') return;
+      // The 3D viewer uses Space and Control for flight. While its canvas has
+      // focus, do not let those keys trigger a page shortcut or a focused
+      // button behind the scene.
+      if (target?.closest('.viewer-stage') || document.activeElement?.closest('.viewer-stage')) {
+        return;
+      }
       const mod = event.metaKey || event.ctrlKey;
       if (mod) {
         const map: Record<string, Route> = {
@@ -347,7 +357,8 @@ export function App() {
           {route === 'dashboard' && <DashboardPage navigate={navigate} />}
           {route === 'settings' && <SettingsPage navigate={navigate} />}
           {route === 'live' && <LivePage navigate={navigate} />}
-          {route !== 'dashboard' && route !== 'settings' && route !== 'live' && (
+          {route === 'portal' && <PortalPage navigate={navigate} />}
+          {route !== 'dashboard' && route !== 'settings' && route !== 'live' && route !== 'portal' && (
             needsWorld ? (
               <div className="page">
                 <div className="page-header">

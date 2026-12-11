@@ -336,3 +336,56 @@
     display: none;
   }
 }
+
+/* Cursor and camera labels: separate from the HUD cards. */
+.viewer-hover-label {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(9, 13, 18, 0.86);
+  border: 1px solid var(--line);
+  color: #e6edf3;
+  font-size: 11.5px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.viewer-biome-label {
+  position: absolute;
+  right: 18px;
+  bottom: 96px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(9, 13, 18, 0.8);
+  border: 1px solid var(--line);
+  color: #d7e2ec;
+  font-size: 11.5px;
+  text-transform: capitalize;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.viewer-structure-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+  max-height: 46vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.viewer-structure-setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}

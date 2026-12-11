@@ -1,9 +1,101 @@
 .print-page {
   display: grid;
   grid-template-columns: 276px minmax(0, 1fr) 316px;
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+.print-page > :not(.print-source-bar) {
+  grid-row: 2;
+}
+
+.print-source-bar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-elevated);
+}
+
+.print-source-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.print-source-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  flex: none;
+}
+
+.print-source-title {
+  font-weight: 620;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.print-source-sub {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.print-source-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.print-source-chip {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(9, 13, 18, 0.72);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  pointer-events: none;
+}
+
+.print-source-chip .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.print-source-chip.live {
+  border-color: color-mix(in srgb, var(--success) 55%, var(--line));
+  color: var(--text);
+}
+
+.print-source-chip.live .dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent);
 }
 
 .print-side {
@@ -187,9 +279,21 @@
 }
 
 @media (max-width: 1180px) {
+  .print-source-note {
+    display: none;
+  }
+
   .print-page {
     grid-template-columns: 260px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .print-page > :not(.print-source-bar) {
+    grid-row: auto;
+  }
+
+  .print-source-bar {
+    grid-row: 1;
   }
 
   .print-side.right {

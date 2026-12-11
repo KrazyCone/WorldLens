@@ -114,6 +114,40 @@ export function SettingsPage(_props: PageProps) {
                 onChange={(maxPixelRatio) => patch({ performance: { ...settings.performance, maxPixelRatio } })}
                 format={(value) => `${value.toFixed(2)}x`}
               />
+              <div className="grid" style={{ gap: 6 }}>
+                <Toggle
+                  checked={settings.performance.distantTerrain}
+                  onChange={(distantTerrain) => patch({ performance: { ...settings.performance, distantTerrain } })}
+                  label="Distant terrain (LOD)"
+                />
+                <div className="hint">
+                  Simplified terrain continues past the full-detail chunks, out to the distance below. Caves exist only
+                  near the camera. Seed worlds only; imported saves stop at the explored chunks.
+                </div>
+              </div>
+              {settings.performance.distantTerrain && (
+                <>
+                  <Slider
+                    label="Distant terrain reach"
+                    value={settings.performance.farDistance}
+                    min={512}
+                    max={2048}
+                    step={256}
+                    onChange={(farDistance) => patch({ performance: { ...settings.performance, farDistance } })}
+                    format={(value) => `${value} blocks`}
+                  />
+                  <Field label="LOD steps">
+                    <Segmented
+                      value={String(settings.performance.lodLevels)}
+                      onChange={(value) => patch({ performance: { ...settings.performance, lodLevels: Number(value) } })}
+                      options={[
+                        { value: '1', label: 'One step' },
+                        { value: '2', label: 'Two steps' },
+                      ]}
+                    />
+                  </Field>
+                </>
+              )}
               <div className="row wrap" style={{ gap: 16 }}>
                 <Toggle checked={settings.performance.shadows} onChange={(shadows) => patch({ performance: { ...settings.performance, shadows } })} label="Shadows" />
                 <Toggle checked={settings.performance.fog} onChange={(fog) => patch({ performance: { ...settings.performance, fog } })} label="Distance fog" />
@@ -181,6 +215,47 @@ export function SettingsPage(_props: PageProps) {
         </div>
 
         <div className="grid" style={{ gap: 12 }}>
+          <Panel
+            title="3D labels"
+            actions={<Badge tone="accent">independent</Badge>}
+          >
+            <div className="grid" style={{ gap: 8 }}>
+              <div className="hint">
+                Each switch controls only its own label. Markers and terrain stay visible when a label is off.
+              </div>
+              <Toggle
+                checked={settings.labels.structures}
+                onChange={(structures) => patch({ labels: { ...settings.labels, structures } })}
+                label="Structure labels"
+              />
+              <Toggle
+                checked={settings.labels.waypoints}
+                onChange={(waypoints) => patch({ labels: { ...settings.labels, waypoints } })}
+                label="Waypoint labels"
+              />
+              <Toggle
+                checked={settings.labels.players}
+                onChange={(players) => patch({ labels: { ...settings.labels, players } })}
+                label="Player labels"
+              />
+              <Toggle
+                checked={settings.labels.biomes}
+                onChange={(biomes) => patch({ labels: { ...settings.labels, biomes } })}
+                label="Biome label"
+              />
+              <Toggle
+                checked={settings.labels.blocks}
+                onChange={(blocks) => patch({ labels: { ...settings.labels, blocks } })}
+                label="Block labels"
+              />
+              <Toggle
+                checked={settings.labels.terrain}
+                onChange={(terrain) => patch({ labels: { ...settings.labels, terrain } })}
+                label="Terrain labels"
+              />
+            </div>
+          </Panel>
+
           <Panel title="3D camera">
             <div className="grid" style={{ gap: 12 }}>
               <Slider
@@ -193,7 +268,10 @@ export function SettingsPage(_props: PageProps) {
                 format={(value) => `${value.toFixed(2)}x`}
               />
               <Toggle checked={settings.invertY} onChange={(invertY) => patch({ invertY })} label="Invert mouse Y" />
-              <div className="hint">WASD to move, right mouse to look, middle mouse to pan, wheel to change speed. Shift descends, space ascends.</div>
+              <div className="hint">
+                WASD to move, right mouse to look, middle mouse to pan, wheel to change speed. Space rises, Left Control
+                descends.
+              </div>
             </div>
           </Panel>
 

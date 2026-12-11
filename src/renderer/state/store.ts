@@ -2,13 +2,16 @@ import { create } from 'zustand';
 import type {
   AppSettings,
   Dimension,
+  LabelSettings,
   LayoutState,
   PerformancePreset,
   StructureMarker,
+  StructureVisibility,
   Waypoint,
   WorldOpenResult,
   WorldRecord,
 } from '../../shared/types';
+import { STRUCTURES } from '../../shared/structures';
 import { api } from '../platform';
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -23,6 +26,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     fog: true,
     smoothLighting: true,
     animateWater: true,
+    distantTerrain: true,
+    farDistance: 1024,
+    lodLevels: 2,
   },
   reduceMotion: false,
   mapTileSize: 512,
@@ -33,6 +39,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showCoordinates: true,
   cameraSpeed: 1,
   invertY: false,
+  labels: {
+    terrain: true,
+    blocks: true,
+    structures: true,
+    biomes: true,
+    waypoints: true,
+    players: true,
+  },
+  structureVisibility: { map: {}, viewer: {} },
   printer: {
     name: 'Bambu Lab A1',
     bedX: 256,
@@ -108,7 +123,12 @@ interface State {
   patchSettings: (patch: Partial<AppSettings>) => void;
   patchLayout: (patch: Partial<LayoutState>) => void;
   setPreset: (preset: PerformancePreset) => void;
-  startSeedWorld: (seed: string, version: string, name?: string) => Promise<void>;
+  startSeedWorld: (
+    seed: string,
+    version: string,
+    name?: string,
+    options?: { center?: { x: number; z: number }; dimension?: Dimension },
+  ) => Promise<void>;
   openImportedWorld: (result: WorldOpenResult) => Promise<void>;
   importWorldDialog: (archive: boolean) => Promise<void>;
   setDimension: (dimension: Dimension) => void;
@@ -121,6 +141,9 @@ interface State {
   updateWaypoint: (id: string, patch: Partial<Waypoint>) => void;
   removeWaypoint: (id: string) => void;
   setWaypoints: (waypoints: Waypoint[]) => void;
+  mergeXaeroWaypoints: (incoming: Waypoint[]) => void;
+  toggleStructureVisibility: (view: 'map' | 'viewer', key: string, visible: boolean) => void;
+  setAllStructureVisibility: (view: 'map' | 'viewer', visible: boolean) => void;
   selectStructure: (structure: StructureMarker | null) => void;
   toast: (text: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: number) => void;
@@ -189,6 +212,20 @@ export const useApp = create<State>((set, get) => ({
         ...DEFAULT_SETTINGS.shortcuts,
         ...((storedSettings as Partial<AppSettings> | null)?.shortcuts ?? {}),
       },
+      labels: {
+        ...DEFAULT_SETTINGS.labels,
+        ...((storedSettings as Partial<AppSettings> | null)?.labels ?? {}),
+      } as LabelSettings,
+      structureVisibility: {
+        map: {
+          ...DEFAULT_SETTINGS.structureVisibility.map,
+          ...((storedSettings as Partial<AppSettings> | null)?.structureVisibility?.map ?? {}),
+        },
+        viewer: {
+          ...DEFAULT_SETTINGS.structureVisibility.viewer,
+          ...((storedSettings as Partial<AppSettings> | null)?.structureVisibility?.viewer ?? {}),
+        },
+      } as StructureVisibility,
     };
     const layout: LayoutState = {
       ...DEFAULT_LAYOUT,
@@ -249,13 +286,14 @@ export const useApp = create<State>((set, get) => ({
     get().patchSettings({ performance: { ...get().settings.performance, preset, renderDistance } });
   },
 
-  startSeedWorld: async (seed, version, name) => {
+  startSeedWorld: async (seed, version, name, options) => {
     const trimmed = seed.trim();
     if (!/^-?\d+$/.test(trimmed)) {
       set({ world: { ...get().world, error: 'Seeds must be a whole number (they may be negative).' } });
       get().toast('Seeds must be a whole number, for example 262 or -4172144997902289642.', 'error');
       return;
     }
+    const targetDimension = options?.dimension ?? 'overworld';
     const record: WorldRecord = {
       id: `seed-${version}-${trimmed}`,
       name: name?.trim() || `Seed ${trimmed.slice(0, 18)}`,
@@ -263,10 +301,11 @@ export const useApp = create<State>((set, get) => ({
       version,
       seed: trimmed,
       source: 'seed',
-      dimension: 'overworld',
+      dimension: targetDimension,
       createdAt: Date.now(),
       lastOpenedAt: Date.now(),
     };
+    const center = options?.center;
     set({
       world: {
         ...get().world,
@@ -274,7 +313,8 @@ export const useApp = create<State>((set, get) => ({
         record,
         seed: trimmed,
         version,
-        dimension: 'overworld',
+        dimension: targetDimension,
+        ...(center ? { spawn: center, center } : {}),
         loading: true,
         error: undefined,
         imported: null,
@@ -376,6 +416,56 @@ export const useApp = create<State>((set, get) => ({
   setWaypoints: (waypoints) => {
     set({ waypoints });
     void api.storeSet('waypoints', waypoints);
+  },
+
+  mergeXaeroWaypoints: (incoming) => {
+    // Xaero sync must be idempotent: the same file is rescanned on every change.
+    // Match on the stable game file key, then fall back to rounded coordinates,
+    // so a renamed file does not create a second copy of the same waypoint.
+    const signature = (waypoint: Waypoint) =>
+      `${waypoint.dimension}:${Math.round(waypoint.x)}:${Math.round(waypoint.y)}:${Math.round(waypoint.z)}:${waypoint.name.toLowerCase()}`;
+    const existing = get().waypoints;
+    const bySignature = new Map(existing.map((waypoint) => [signature(waypoint), waypoint]));
+    const next = [...existing];
+    let added = 0;
+    let updated = 0;
+    for (const waypoint of incoming) {
+      const key = signature(waypoint);
+      const previous = bySignature.get(key);
+      if (previous) {
+        const index = next.findIndex((entry) => entry.id === previous.id);
+        if (index >= 0) {
+          next[index] = { ...previous, ...waypoint, id: previous.id, createdAt: previous.createdAt, source: 'xaero' };
+          updated++;
+        }
+        continue;
+      }
+      next.push(waypoint);
+      bySignature.set(key, waypoint);
+      added++;
+    }
+    if (!added && !updated) return;
+    set({ waypoints: next });
+    void api.storeSet('waypoints', next);
+  },
+
+  toggleStructureVisibility: (view, key, visible) => {
+    const settings = get().settings;
+    get().patchSettings({
+      structureVisibility: {
+        ...settings.structureVisibility,
+        [view]: { ...settings.structureVisibility[view], [key]: visible },
+      },
+    });
+  },
+
+  setAllStructureVisibility: (view, visible) => {
+    const settings = get().settings;
+    const map: Record<string, boolean> = {};
+    // Write every known structure key, not only the ones already stored, so a
+    // later "show all" really covers structures the user has not toggled yet.
+    for (const structure of STRUCTURES) map[structure.key] = visible;
+    get().patchSettings({ structureVisibility: { ...settings.structureVisibility, [view]: map } });
   },
 
   selectStructure: (selectedStructure) => set({ selectedStructure }),
