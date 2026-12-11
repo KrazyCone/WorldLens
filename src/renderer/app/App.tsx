@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { UpdateStatus } from '../../shared/types';
 import { Icon } from '../components/Icon';
 import { Tip, ToastHost, TooltipProvider } from '../components/ui';
@@ -100,14 +100,18 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const navigate = (next: Route) => {
+  // Keep this stable. Pages pass it into effects and memoised callbacks; a new
+  // function on every render made the map emit its viewport again, which set
+  // the centre, which rendered App again: an endless update loop that ended
+  // with a blank window.
+  const navigate = useCallback((next: Route) => {
     window.location.hash = `/${next}`;
     setRoute(next);
-  };
+  }, []);
 
   useEffect(() => api.onNavigate((target) => {
     if (ROUTES.some((entry) => entry.id === target)) navigate(target as Route);
-  }), []);
+  }), [navigate]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -195,7 +199,7 @@ export function App() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     const collapsed = layout.sidebarCollapsed;

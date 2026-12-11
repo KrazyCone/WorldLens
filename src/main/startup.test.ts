@@ -167,6 +167,10 @@ vi.mock('./updater', () => ({
   },
 }));
 
+const flush = async () => {
+  for (let i = 0; i < 4; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
 describe('desktop startup', () => {
   afterEach(() => {
     for (const window of state.windows) {
@@ -192,35 +196,39 @@ describe('desktop startup', () => {
     state.onHandlers.clear();
     await import('./index');
     (state.readyResolve as unknown as (() => void) | null)?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await flush();
   });
 
-  it('shows a window before the settings store finishes loading', () => {
+  it('opens one window on the real interface, without a splash page', () => {
     expect(state.windows).toHaveLength(1);
     expect(state.windows[0].options.show).toBe(true);
-    expect(state.storeLoads).toBe(1);
     expect(state.onHandlers.get('app:info')).toBeTypeOf('function');
-    expect(state.loadUrls).toHaveLength(1);
-    expect(state.loadUrls[0]).toMatch(/^data:text\/html/);
-    expect(state.events.indexOf('window-created')).toBeLessThan(state.events.indexOf('store-load'));
-    expect(state.events.indexOf('load:splash')).toBeLessThan(state.events.indexOf('store-load'));
+    expect(state.loadUrls).toEqual(['app://worldlens/index.html']);
+    expect(state.events).toContain('load:interface');
+    // The store is still reading while the interface is already loading.
+    expect(state.storeLoads).toBe(1);
+    expect(state.storeResolve).toBeTypeOf('function');
   });
 
-  it('loads the interface once, only after the store is ready', async () => {
-    expect(state.storeResolve).toBeTypeOf('function');
+  it('answers a settings request only after the store has loaded', async () => {
+    const handler = state.handlers.get('store:get');
+    expect(handler).toBeTypeOf('function');
+    let settled = false;
+    let result: unknown = 'pending';
+    const request = Promise.resolve(handler?.({}, 'settings')).then((value) => {
+      settled = true;
+      result = value;
+    });
+    await flush();
+    expect(settled).toBe(false);
     (state.storeResolve as unknown as (() => void) | null)?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(state.loadUrls.filter((url) => url.startsWith('app:'))).toEqual(['app://worldlens/index.html']);
-    expect(state.events.indexOf('store-load')).toBeLessThan(state.events.indexOf('load:interface'));
+    await request;
+    expect(result).toBeNull();
   });
 
   it('does not evaluate the texture module until the renderer asks for textures', async () => {
     expect(state.textureModuleLoads).toBe(0);
     expect(state.textureLoads).toBe(0);
-    (state.storeResolve as unknown as (() => void) | null)?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(state.textureModuleLoads).toBe(0);
     const handler = state.handlers.get('textures:load');
     expect(handler).toBeTypeOf('function');
     await handler?.({}, '1.21');
@@ -229,27 +237,23 @@ describe('desktop startup', () => {
   });
 
   it('shows the error page if the renderer crashes after it reports ready', async () => {
-    (state.storeResolve as unknown as (() => void) | null)?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise<void>((resolve) => setImmediate(resolve));
     const ready = state.onHandlers.get('renderer:ready');
     const win = state.windows[0] as unknown as { webContents: EventEmitter };
     expect(ready).toBeTypeOf('function');
     ready?.({ sender: win.webContents });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await flush();
     win.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await flush();
     expect(state.loadUrls.at(-1)).toMatch(/^data:text\/html/);
   });
 
-  it('shows the startup error page instead of loading a broken interface', async () => {
-    state.failLive = true;
-    (state.storeResolve as unknown as (() => void) | null)?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(state.loadUrls.filter((url) => url.startsWith('app:'))).toHaveLength(0);
+  it('shows the error page when the interface fails to load', async () => {
+    const win = state.windows[0] as unknown as { webContents: EventEmitter };
+    win.webContents.emit('did-fail-load', {}, -105, 'NAME_NOT_RESOLVED', 'app://worldlens/index.html', true);
+    await flush();
     expect(state.loadUrls.at(-1)).toMatch(/^data:text\/html/);
   });
+
 });
 
 describe('startup before Electron is ready', () => {

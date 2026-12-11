@@ -3,6 +3,9 @@
 ## 0.1.0
 
 - Block textures now ship inside WorldLens. The 3D viewer uses a 16×16 pixel-art pack (Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by XSSheep, CC BY 4.0), so it keeps the Minecraft look with no Minecraft installation. Settings → Block textures still switches back to the original WorldLens art.
+- Fixed a blank window after a seed world opened. The map reported its viewport on every parent render, which made the interface loop until React unmounted the whole page. Navigation is now stable and the map reports its position once.
+- Faster launch: WorldLens no longer asks macOS for GPU details while starting. That query can freeze the GPU process, and a frozen GPU process cannot paint the window. The interface also loads in one step instead of a splash page plus a second load.
+- If a page cannot draw, WorldLens now shows the error and a Reload button instead of a black window.
 - Version reset: this build is 0.1.0. All older GitHub releases were removed.
 
 ## 0.1.5

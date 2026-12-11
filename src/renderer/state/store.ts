@@ -206,26 +206,11 @@ export const useApp = create<State>((set, get) => ({
       waypoints: Array.isArray(storedWaypoints) ? (storedWaypoints as Waypoint[]) : [],
     });
     void get().refreshWorlds();
-    // The GPU query can take a second on macOS. It must not hold the first
-    // screen, so it runs after the interface is already marked hydrated and
-    // only sets the suggested preset for a brand-new profile.
-    void api
-      .hardware()
-      .then((hardware) => {
-        if (storedSettings) return;
-        const scale: Record<PerformancePreset, number> = { low: 4, medium: 6, high: 8, ultra: 11 };
-        set({
-          settings: {
-            ...get().settings,
-            performance: {
-              ...get().settings.performance,
-              preset: hardware.recommendedPreset,
-              renderDistance: scale[hardware.recommendedPreset],
-            },
-          },
-        });
-      })
-      .catch(() => {});
+    // Do not ask the GPU for its details here. On macOS that query can freeze
+    // the GPU process for many seconds, and a frozen GPU process cannot paint
+    // the window: the app bounces, then macOS calls it unresponsive, even
+    // though the interface has loaded. Settings fetches this only when it is
+    // opened, which is soon enough to show the recommendation.
   },
 
   patchSettings: (patch) => {
@@ -319,7 +304,11 @@ export const useApp = create<State>((set, get) => ({
   },
 
   setDimension: (dimension) => set({ world: { ...get().world, dimension } }),
-  setCenter: (x, z) => set({ world: { ...get().world, center: { x, z } } }),
+  setCenter: (x, z) => {
+    const world = get().world;
+    if (world.center.x === x && world.center.z === z) return;
+    set({ world: { ...world, center: { x, z } } });
+  },
   setSpawn: (spawn) => set({ world: { ...get().world, spawn, center: spawn } }),
 
   clearWorld: () => {

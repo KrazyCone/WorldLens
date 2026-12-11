@@ -4,7 +4,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { OpenFileOptions, SaveFileOptions } from '../shared/api';
-import type { Dimension, HardwareProfile, UpdateStatus, Waypoint } from '../shared/types';
+import type { Dimension, HardwareProfile, LiveStatus, UpdateStatus, Waypoint } from '../shared/types';
 import { log, logFile, logTail, reportFatal } from './logging';
 import type { LocalStore } from './store';
 import type { LiveBridge } from './live';
@@ -71,12 +71,10 @@ ipcMain.on('app:info', (event) => {
 app.on('activate', () => {
   if (!app.isReady() || !singleInstanceLocked) return;
   if (!window || window.isDestroyed()) {
+    createWindow();
     if (startupState === 'failed') {
-      createWindow(false);
       failWindow?.('WorldLens could not finish starting. See the startup log for the failing step.');
-      return;
     }
-    createWindow(startupState === 'ready');
     return;
   }
   if (window.isMinimized()) window.restore();
@@ -104,10 +102,16 @@ function minecraft() {
 let window: BrowserWindow | null = null;
 let singleInstanceLocked = false;
 let store: LocalStore;
+// The store file is read in the background while the interface starts. Every
+// handler that reads or writes it waits on this promise first, so the first
+// screen never gets defaults because the file was not ready yet.
+let storeReady: Promise<void> = Promise.resolve();
 let session: WorldSession | null = null;
-let live: LiveBridge;
-let updates: UpdateService;
+let live: LiveBridge | null = null;
+let updates: UpdateService | null = null;
 let hardwareCache: HardwareProfile | null = null;
+
+const IDLE_LIVE: LiveStatus = { running: false, port: 0, paired: false, players: [] };
 
 const send = (channel: string, payload: unknown) => {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
@@ -240,6 +244,7 @@ async function openWorldDialog() {
   if (result.canceled || !result.filePaths[0]) return null;
   try {
     const opened = await openFolder(result.filePaths[0]);
+    await storeReady;
     await store.saveWorld(opened.record);
     return opened;
   } catch (error) {
@@ -263,6 +268,7 @@ async function openArchiveDialog() {
   if (result.canceled || !result.filePaths[0]) return null;
   try {
     const opened = await openArchive(result.filePaths[0]);
+    await storeReady;
     await store.saveWorld(opened.record);
     return opened;
   } catch (error) {
@@ -280,17 +286,33 @@ function registerIpc() {
     if (window && event.sender === window.webContents) markWindowReady?.();
   });
   ipcMain.handle('app:hardware', () => hardwareProfile());
-  ipcMain.handle('store:get', (_event, key: string) => store.get(key) ?? null);
-  ipcMain.handle('store:set', (_event, key: string, value: unknown) => store.set(key, value));
-  ipcMain.handle('worlds:list', () => store.listWorlds());
-  ipcMain.handle('worlds:save', (_event, record: Parameters<LocalStore['saveWorld']>[0]) => store.saveWorld(record));
-  ipcMain.handle('worlds:remove', (_event, id: string) => store.removeWorld(id));
+  ipcMain.handle('store:get', async (_event, key: string) => {
+    await storeReady;
+    return store.get(key) ?? null;
+  });
+  ipcMain.handle('store:set', async (_event, key: string, value: unknown) => {
+    await storeReady;
+    return store.set(key, value);
+  });
+  ipcMain.handle('worlds:list', async () => {
+    await storeReady;
+    return store.listWorlds();
+  });
+  ipcMain.handle('worlds:save', async (_event, record: Parameters<LocalStore['saveWorld']>[0]) => {
+    await storeReady;
+    return store.saveWorld(record);
+  });
+  ipcMain.handle('worlds:remove', async (_event, id: string) => {
+    await storeReady;
+    return store.removeWorld(id);
+  });
   ipcMain.handle('world:open-dialog', () => openWorldDialog());
   ipcMain.handle('world:open-archive', () => openArchiveDialog());
   ipcMain.handle('world:open-path', async (_event, target: string) => {
     if (!existsSync(target)) throw new Error('That world folder no longer exists.');
     const info = await stat(target);
     const opened = info.isDirectory() ? await openFolder(target) : await openArchive(target);
+    await storeReady;
     await store.saveWorld(opened.record);
     return opened;
   });
@@ -374,15 +396,19 @@ function registerIpc() {
     const { exportXaero } = await import('./xaero');
     return exportXaero(waypoints, selected);
   });
-  ipcMain.handle('updates:check', () => updates.check());
-  ipcMain.handle('updates:download', () => updates.download());
-  ipcMain.handle('updates:install', () => updates.install());
-  ipcMain.handle('updates:status', () => updates.getStatus());
-  ipcMain.handle('live:start', () => live.start());
-  ipcMain.handle('live:stop', () => live.stop());
-  ipcMain.handle('live:status', () => live.getStatus());
+  // The update and live services load after the first screen. Until they are
+  // ready these handlers answer with an idle state instead of blocking.
+  ipcMain.handle('updates:check', () => updates?.check() ?? Promise.resolve<UpdateStatus>({ state: 'idle' }));
+  ipcMain.handle('updates:download', () => updates?.download() ?? Promise.resolve());
+  ipcMain.handle('updates:install', () => {
+    updates?.install();
+  });
+  ipcMain.handle('updates:status', () => updates?.getStatus() ?? ({ state: 'idle' } as UpdateStatus));
+  ipcMain.handle('live:start', () => live?.start() ?? Promise.resolve(IDLE_LIVE));
+  ipcMain.handle('live:stop', () => live?.stop() ?? Promise.resolve(IDLE_LIVE));
+  ipcMain.handle('live:status', () => live?.getStatus() ?? IDLE_LIVE);
   ipcMain.handle('live:waypoints', async (_event, waypoints: Waypoint[]) => {
-    await live.setWaypoints(waypoints);
+    await live?.setWaypoints(waypoints);
   });
   ipcMain.handle('system:paths', async () => (await minecraft()).standardSearchPaths());
 }
@@ -440,29 +466,20 @@ function showLoadFailure(win: BrowserWindow, summary: string) {
   if (!win.isVisible()) win.show();
 }
 
-let loadPendingInterface: (() => void) | null = null;
 let failWindow: ((summary: string, detail?: unknown) => void) | null = null;
 let markWindowReady: (() => void) | null = null;
 let startupState: 'idle' | 'starting' | 'ready' | 'failed' = 'idle';
 
-function startupSplashUrl() {
-  const body = `
-  <h1>WorldLens</h1>
-  <p>Starting WorldLens…</p>
-  <p>If this window stays here, the startup log has the failing step:</p>
-  <p><code>${escapeHtml(logFile())}</code></p>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(pageDocument('WorldLens', body, 560))}`;
-}
-
-function createWindow(loadInterfaceNow = true) {
+/**
+ * Open the one window on the real interface. There is no splash page: a
+ * splash is a whole extra renderer start plus a second navigation, and its
+ * sync version request can stall the first paint. The interface draws its own
+ * boot screen until the store answers.
+ */
+function createWindow() {
   if (window && !window.isDestroyed()) {
     window.show();
     window.focus();
-    if (loadInterfaceNow && loadPendingInterface) {
-      const load = loadPendingInterface;
-      loadPendingInterface = null;
-      load();
-    }
     return;
   }
   const win = new BrowserWindow({
@@ -494,7 +511,6 @@ function createWindow(loadInterfaceNow = true) {
     // the failure page instead of leaving a dead window.
     if (failed || win.isDestroyed()) return;
     failed = true;
-    loadPendingInterface = null;
     clearTimeout(watchdog);
     showLoadFailure(win, summary);
   };
@@ -502,7 +518,6 @@ function createWindow(loadInterfaceNow = true) {
     if (ready || failed || win.isDestroyed()) return;
     log('window load watchdog fired');
     failed = true;
-    loadPendingInterface = null;
     showLoadFailure(win, 'The interface did not finish loading. This usually points to a renderer or graphics problem.');
   }, 30000);
   failWindow = fail;
@@ -551,22 +566,10 @@ function createWindow(loadInterfaceNow = true) {
     if (devUrl) void win.loadURL(devUrl).catch((error) => fail('Could not load the development server.', error));
     else void win.loadURL('app://worldlens/index.html').catch((error) => fail('Could not open the WorldLens interface.', error));
   };
-  if (loadInterfaceNow) openInterface();
-  else {
-    loadPendingInterface = openInterface;
-    // Put something readable on screen before any startup work. A dark empty
-    // window looks like a hang even when the main process is still healthy.
-    void win.loadURL(startupSplashUrl()).catch((error: { errno?: number }) => {
-      // ERR_ABORTED means the interface replaced the splash, which is the
-      // normal path. Only a real failure deserves a log line.
-      if (error?.errno === -3) return;
-      log('startup splash could not load', error);
-    });
-  }
+  openInterface();
 
   win.on('closed', () => {
     clearTimeout(watchdog);
-    loadPendingInterface = null;
     failWindow = null;
     markWindowReady = null;
     window = null;
@@ -578,40 +581,12 @@ async function start() {
   try {
     log('startup', { userData: app.getPath('userData') });
 
-    // Show the window before loading state or starting any service. If a
-    // startup step hangs, the window is still there and the watchdog can
-    // explain the failure instead of leaving a bouncing, unresponsive app.
-    log('creating shell window');
-    createWindow(false);
-    log('main starting', {
-      version: app.getVersion(),
-      electron: process.versions.electron,
-      chrome: process.versions.chrome,
-      node: process.versions.node,
-      platform: process.platform,
-      arch: process.arch,
-      packaged: app.isPackaged,
-      resources: process.resourcesPath,
-      logFile: logFile(),
-    });
-    log('window created (shell)');
-
     log('store loading');
     const { LocalStore } = await import('./store');
     store = new LocalStore(path.join(app.getPath('userData'), 'data'));
-    await store.load().catch((error) => log('store could not be loaded', error));
-    log('store loaded');
-
-    // Keep heavyweight main-process modules (zip reading, WebSocket server,
-    // updater) out of the launch graph. The shell is already on screen before
-    // any of these are evaluated.
-    const [{ UpdateService }, { LiveBridge }] = await Promise.all([import('./updater'), import('./live')]);
-    updates = new UpdateService((status: UpdateStatus) => send('updates:status', status));
-    live = new LiveBridge({
-      dataDir: path.join(app.getPath('userData'), 'data'),
-      installations: async () => (await minecraft()).discoverMinecraft(),
-      onStatus: (status) => send('live:state', status),
-    });
+    // Read the file in the background. Every store handler awaits this, so a
+    // slow disk delays the settings read, not the window.
+    storeReady = store.load().catch((error) => log('store could not be loaded', error));
 
     protocol.handle('app', async (request) => {
       try {
@@ -634,24 +609,50 @@ async function start() {
 
     registerIpc();
     buildMenu();
+
+    log('main starting', {
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      platform: process.platform,
+      arch: process.arch,
+      packaged: app.isPackaged,
+      resources: process.resourcesPath,
+      logFile: logFile(),
+    });
+    log('creating window');
+    createWindow();
     startupState = 'ready';
-    loadPendingInterface?.();
-    loadPendingInterface = null;
     log('interface loading');
 
-    // Starting the bridge must never delay or block the window.
-    void live
-      .start()
-      .then((status) => log('live bridge started', status))
-      .catch((error) => log('live bridge could not start', error));
+    // Load the services after the interface has been asked to open. Neither
+    // is needed for the first screen, and their IPC handlers answer with an
+    // idle state until they exist. A failure here must not close the app.
+    try {
+      const [{ UpdateService }, { LiveBridge }] = await Promise.all([import('./updater'), import('./live')]);
+      updates = new UpdateService((status: UpdateStatus) => send('updates:status', status));
+      live = new LiveBridge({
+        dataDir: path.join(app.getPath('userData'), 'data'),
+        installations: async () => (await minecraft()).discoverMinecraft(),
+        onStatus: (status) => send('live:state', status),
+      });
+      log('services ready');
+      // Starting the bridge must never delay or block the window.
+      void live
+        .start()
+        .then((status) => log('live bridge started', status))
+        .catch((error) => log('live bridge could not start', error));
+    } catch (error) {
+      log('services could not start', error);
+    }
   } catch (error) {
     startupState = 'failed';
-    loadPendingInterface = null;
     log('startup failed', error);
     reportFatal('WorldLens could not finish starting', error);
     if (!window) {
       try {
-        createWindow(false);
+        createWindow();
       } catch (windowError) {
         log('window fallback failed', windowError);
       }
@@ -695,11 +696,9 @@ if (!lock) {
     log('second instance requested');
     if (!window || window.isDestroyed()) {
       if (app.isReady()) {
+        createWindow();
         if (startupState === 'failed') {
-          createWindow(false);
           failWindow?.('WorldLens could not finish starting. See the startup log for the failing step.');
-        } else {
-          createWindow(startupState === 'ready');
         }
       }
       return;

@@ -106,6 +106,11 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   const loadingTiles = useRef(false);
   const [markerTip, setMarkerTip] = useState<{ x: number; y: number; text: string } | null>(null);
   const [scanning, setScanning] = useState(false);
+  // The mount report must not re-run when the parent hands in a new callback.
+  // The old effect depended on the callback, so any parent re-render could
+  // send the viewport again and start an update loop.
+  const onViewportRef = useRef(onViewport);
+  onViewportRef.current = onViewport;
 
   const requestDraw = useCallback(() => {
     dirty.current = true;
@@ -207,8 +212,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   }, []);
 
   useEffect(() => {
-    onViewport({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
-  }, [onViewport]);
+    onViewportRef.current({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
+  }, []);
 
   // Managers ------------------------------------------------------------
   useEffect(() => {
