@@ -63,8 +63,8 @@ app.once('ready', () => {
   log('app ready');
 });
 app.on('child-process-gone', (_event, details) => log('child process gone', details));
-// The preload runs on the startup splash too, before the rest of IPC is set up.
-// Answer its synchronous version request immediately or that renderer blocks.
+// The preload asks for the version synchronously while the page starts.
+// Answer it at module load or that renderer blocks before it can paint.
 ipcMain.on('app:info', (event) => {
   event.returnValue = { version: app.getVersion(), platform: process.platform };
 });
