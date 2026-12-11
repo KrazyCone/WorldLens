@@ -206,11 +206,29 @@ export const useApp = create<State>((set, get) => ({
       waypoints: Array.isArray(storedWaypoints) ? (storedWaypoints as Waypoint[]) : [],
     });
     void get().refreshWorlds();
-    // Do not ask the GPU for its details here. On macOS that query can freeze
-    // the GPU process for many seconds, and a frozen GPU process cannot paint
-    // the window: the app bounces, then macOS calls it unresponsive, even
-    // though the interface has loaded. Settings fetches this only when it is
-    // opened, which is soon enough to show the recommendation.
+    // Tune a fresh profile to this machine. Only the CPU count and memory are
+    // needed, which are instant. Do not ask for GPU details here: on macOS
+    // that query can freeze the GPU process for many seconds, and a frozen GPU
+    // process cannot paint the window. Settings fetches the GPU name only when
+    // it is opened.
+    if (!storedSettings) {
+      void api
+        .systemSpecs()
+        .then((specs) => {
+          const scale: Record<PerformancePreset, number> = { low: 4, medium: 6, high: 8, ultra: 11 };
+          set({
+            settings: {
+              ...get().settings,
+              performance: {
+                ...get().settings.performance,
+                preset: specs.recommendedPreset,
+                renderDistance: scale[specs.recommendedPreset],
+              },
+            },
+          });
+        })
+        .catch(() => {});
+    }
   },
 
   patchSettings: (patch) => {

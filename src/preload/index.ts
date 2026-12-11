@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { OpenFileOptions, SaveFileOptions, WorldLensApi } from '../shared/api';
+import type { OpenFileOptions, SaveFileOptions, SystemSpecs, WorldLensApi } from '../shared/api';
 import type {
   Dimension,
   LiveStatus,
@@ -21,6 +21,7 @@ const api: WorldLensApi = {
   platform: info.platform,
   rendererReady: () => ipcRenderer.send('renderer:ready'),
   hardware: () => ipcRenderer.invoke('app:hardware'),
+  systemSpecs: () => ipcRenderer.invoke('app:specs') as Promise<SystemSpecs>,
   storeGet: (key) => ipcRenderer.invoke('store:get', key),
   storeSet: (key, value) => ipcRenderer.invoke('store:set', key, value),
   listWorlds: () => ipcRenderer.invoke('worlds:list'),

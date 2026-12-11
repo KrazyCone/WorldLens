@@ -9,7 +9,6 @@ const state = {
   storeLoads: 0,
   textureLoads: 0,
   textureModuleLoads: 0,
-  failLive: false,
   windows: [] as Array<{ options: Record<string, unknown>; loadUrls: string[] }>,
   loadUrls: [] as string[],
   events: [] as string[],
@@ -60,7 +59,7 @@ vi.mock('electron', async () => {
       this.currentUrl = url;
       this.loadUrls.push(url);
       state.loadUrls.push(url);
-      state.events.push(url.startsWith('data:') ? 'load:splash' : 'load:interface');
+      state.events.push('load:interface');
       setImmediate(() => {
         this.webContents.emit('did-finish-load');
         this.emit('ready-to-show');
@@ -147,9 +146,7 @@ vi.mock('./xaero', () => ({
 
 vi.mock('./live', () => ({
   LiveBridge: class {
-    constructor(..._args: unknown[]) {
-      if (state.failLive) throw new Error('Live bridge failed to initialise');
-    }
+    constructor(..._args: unknown[]) {}
     start = vi.fn(async () => ({ running: false }));
     stop = vi.fn();
     setWaypoints = vi.fn();
@@ -188,7 +185,6 @@ describe('desktop startup', () => {
     state.storeLoads = 0;
     state.textureLoads = 0;
     state.textureModuleLoads = 0;
-    state.failLive = false;
     state.windows.length = 0;
     state.loadUrls.length = 0;
     state.events.length = 0;

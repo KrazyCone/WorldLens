@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { OpenFileOptions, SaveFileOptions } from '../shared/api';
+import type { OpenFileOptions, SaveFileOptions, SystemSpecs } from '../shared/api';
 import type { Dimension, HardwareProfile, LiveStatus, UpdateStatus, Waypoint } from '../shared/types';
 import { log, logFile, logTail, reportFatal } from './logging';
 import type { LocalStore } from './store';
@@ -127,10 +127,16 @@ function recommendedPreset(cores: number, memoryGB: number): HardwareProfile['re
   return score >= 40 ? 'ultra' : score >= 24 ? 'high' : score >= 12 ? 'medium' : 'low';
 }
 
+function systemSpecs(): SystemSpecs {
+  const cores = os.cpus().length;
+  const memoryGB = Math.round(os.totalmem() / 1024 ** 3);
+  return { cores, memoryGB, recommendedPreset: recommendedPreset(cores, memoryGB) };
+}
+
 async function hardwareProfile(): Promise<HardwareProfile> {
   if (hardwareCache) return hardwareCache;
+  const specs = systemSpecs();
   const cpus = os.cpus();
-  const memoryGB = Math.round(os.totalmem() / 1024 ** 3);
   let gpu = 'Unknown';
   try {
     const info = (await app.getGPUInfo('basic')) as {
@@ -145,10 +151,10 @@ async function hardwareProfile(): Promise<HardwareProfile> {
     platform: process.platform,
     arch: process.arch,
     cpu: cpus[0]?.model?.trim() ?? 'Unknown CPU',
-    cores: cpus.length,
-    memoryGB,
+    cores: specs.cores,
+    memoryGB: specs.memoryGB,
     gpu,
-    recommendedPreset: recommendedPreset(cpus.length, memoryGB),
+    recommendedPreset: specs.recommendedPreset,
   };
   return hardwareCache;
 }
@@ -286,6 +292,7 @@ function registerIpc() {
     if (window && event.sender === window.webContents) markWindowReady?.();
   });
   ipcMain.handle('app:hardware', () => hardwareProfile());
+  ipcMain.handle('app:specs', () => systemSpecs());
   ipcMain.handle('store:get', async (_event, key: string) => {
     await storeReady;
     return store.get(key) ?? null;

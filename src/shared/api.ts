@@ -36,11 +36,23 @@ export interface BlockTexturePayload {
   textures: BlockTexture[];
 }
 
+/**
+ * The cheap part of the hardware profile. It needs only the CPU count and the
+ * installed memory, not the GPU, so it is safe to ask for at startup. The GPU
+ * query can freeze the GPU process on macOS.
+ */
+export interface SystemSpecs {
+  cores: number;
+  memoryGB: number;
+  recommendedPreset: HardwareProfile['recommendedPreset'];
+}
+
 export interface WorldLensApi {
   version: string;
   platform: string;
   rendererReady(): void;
   hardware(): Promise<HardwareProfile>;
+  systemSpecs(): Promise<SystemSpecs>;
   storeGet(key: string): Promise<unknown>;
   storeSet(key: string, value: unknown): Promise<void>;
   listWorlds(): Promise<WorldRecord[]>;

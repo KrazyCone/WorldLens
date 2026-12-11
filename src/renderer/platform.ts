@@ -1,4 +1,4 @@
-import type { WorldLensApi } from '../shared/api';
+import type { SystemSpecs, WorldLensApi } from '../shared/api';
 import type { HardwareProfile, LiveStatus, UpdateStatus } from '../shared/types';
 
 const isDesktop = typeof window !== 'undefined' && !!window.worldlens;
@@ -47,6 +47,17 @@ function detectHardware(): HardwareProfile {
   };
 }
 
+function browserSpecs(): SystemSpecs {
+  const cores = navigator.hardwareConcurrency || 4;
+  const memoryGB = Math.round((navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 8);
+  const score = cores * 2 + memoryGB;
+  return {
+    cores,
+    memoryGB,
+    recommendedPreset: score >= 40 ? 'ultra' : score >= 24 ? 'high' : score >= 12 ? 'medium' : 'low',
+  };
+}
+
 const idleUpdate: UpdateStatus = { state: 'idle' };
 const idleLive: LiveStatus = { running: false, port: 0, paired: false, players: [] };
 
@@ -55,6 +66,7 @@ const browserApi: WorldLensApi = {
   platform: 'web',
   rendererReady: () => {},
   hardware: async () => detectHardware(),
+  systemSpecs: async () => browserSpecs(),
   storeGet: (key) => localStore().get(key),
   storeSet: (key, value) => localStore().set(key, value),
   listWorlds: async () => {
