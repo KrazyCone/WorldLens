@@ -1,4 +1,7 @@
 import { SEA_LEVEL } from '../../world/materials';
+import { blockColorForId } from '../viewer/blocks';
+import { emitTree, seedToNumber, treeForColumn } from '../viewer/features';
+import { oreVeinsForChunk } from '../viewer/generatedFeatures';
 import type { MeshData, SplitPlan, TerrainBuildInput, VoxelWorld, Rgb } from './types';
 
 /** Water and lava are printed as solid volumes, so a printable slice is closed. */
@@ -117,6 +120,53 @@ export function buildVoxelWorld(input: TerrainBuildInput): VoxelWorld {
   }
 
   let solidCount = 0;
+  // Predicted trees and ores for seed worlds. The viewer uses the same
+  // functions, so a printed model matches the terrain shown on screen.
+  if (input.features && (input.features.seed || input.features.biomeNames)) {
+    const seedNumber = seedToNumber(input.features.seed);
+    const biomeNames = input.features.biomeNames ?? [];
+    const materialFor = (id: number) => addMaterial(palette, cache, blockColorForId(id));
+    const setFeature = (wx: number, wy: number, wz: number, id: number) => {
+      if (wx < minChunkX * 16 || wx >= (maxChunkX + 1) * 16) return;
+      if (wz < minChunkZ * 16 || wz >= (maxChunkZ + 1) * 16) return;
+      if (wy < gridMinY || wy > input.yMax) return;
+      const x = wx - minChunkX * 16;
+      const z = wz - minChunkZ * 16;
+      const index = (wy - gridMinY) * width * depth + x * depth + z;
+      if (solid[index]) return;
+      solid[index] = 1;
+      color[index] = materialFor(id);
+    };
+    for (const chunk of chunks) {
+      if (chunk.palette?.length && chunk.indices?.length) continue;
+      for (const ore of oreVeinsForChunk(seedNumber, chunk.cx, chunk.cz, chunk.minY, chunk.height)) {
+        const top = chunk.surface[(ore.x - chunk.cx * 16) * 16 + (ore.z - chunk.cz * 16)] ?? chunk.minY;
+        if (ore.y >= top - 1) continue;
+        const x = ore.x - minChunkX * 16;
+        const z = ore.z - minChunkZ * 16;
+        if (x < 0 || x >= width || z < 0 || z >= depth) continue;
+        const index = (ore.y - gridMinY) * width * depth + x * depth + z;
+        // Underground terrain is already solid, so an ore cannot use the
+        // tree path (which only fills air). Recolour the existing stone cell
+        // instead, exactly like the viewer replaces stone and deepslate.
+        if (!solid[index]) continue;
+        color[index] = materialFor(ore.id);
+      }
+      for (let lx = 0; lx < 16; lx++) {
+        for (let lz = 0; lz < 16; lz++) {
+          const column = lx * 16 + lz;
+          const top = chunk.surface[column] ?? chunk.minY;
+          const biome = biomeNames[chunk.biomes[column]] ?? 'plains';
+          const placement = treeForColumn(seedNumber, chunk.cx * 16 + lx, chunk.cz * 16 + lz, biome);
+          if (!placement) continue;
+          emitTree(placement, chunk.cx * 16 + lx, Math.max(chunk.minY, top - 1), chunk.cz * 16 + lz, input.features.seed, (_x, _y, _z, id) => {
+            setFeature(_x, _y, _z, id);
+          });
+        }
+      }
+    }
+  }
+
   let lowest = Infinity;
   for (let y = 0; y < height; y++) {
     const offset = y * width * depth;

@@ -23,7 +23,7 @@ Mod to app, every 500 ms while a world is loaded:
 ```json
 {
   "type": "state",
-  "modVersion": "0.1.1",
+  "modVersion": "0.1.3",
   "player": {
     "name": "Player", "uuid": "...", "x": 120.5, "y": 71, "z": -340.2,
     "yaw": 90, "pitch": 12, "health": 20, "dimension": "minecraft:overworld"
@@ -76,7 +76,7 @@ Each loader is its own Gradle project so the three different toolchains do not f
 ```bash
 cd mod/fabric
 gradle build
-# mod/fabric/build/libs/worldlens-companion-fabric-0.1.1.jar
+# mod/fabric/build/libs/worldlens-companion-fabric-0.1.3.jar
 ```
 
 **NeoForge 1.21.1** (JDK 21):

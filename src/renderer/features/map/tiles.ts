@@ -5,11 +5,19 @@ export const TILE_SAMPLES = 256;
 /** 4 blocks per sample. */
 export const TILE_BLOCKS = TILE_SAMPLES * 4;
 
+/** Coarser generator cells as the map pulls out, like a mipmap chain. */
+export function blockScaleForZoom(scale: number): number {
+  if (scale <= 8) return 1;
+  return Math.max(1, 2 ** Math.round(Math.log2(scale / 2)));
+}
+
 export interface TileStyle {
   dimension: Dimension;
   style: 'minecraft' | 'terrain';
   showBiomes: boolean;
   showHeight: boolean;
+  /** Samples per generator cell. 1 is the native 4-block map; 2, 4, 8… zoom out. */
+  blockScale: number;
 }
 
 interface CacheEntry {
@@ -71,7 +79,7 @@ export class TileManager {
   }
 
   key(tx: number, tz: number, config: TileStyle) {
-    return `${config.dimension}:${config.style}:${config.showBiomes ? 1 : 0}:${config.showHeight ? 1 : 0}:${tx}:${tz}`;
+    return `${config.dimension}:${config.style}:${config.showBiomes ? 1 : 0}:${config.showHeight ? 1 : 0}:${config.blockScale}:${tx}:${tz}`;
   }
 
   get(tx: number, tz: number, config: TileStyle): ImageBitmap | null {
@@ -127,19 +135,20 @@ export class TileManager {
           this.colorsRequested = false;
         }
       }
-      const biomeX = job.tx * TILE_BLOCKS;
-      const biomeZ = job.tz * TILE_BLOCKS;
+      const tileBlocks = TILE_BLOCKS * job.config.blockScale;
+      const biomeX = job.tx * tileBlocks;
+      const biomeZ = job.tz * tileBlocks;
       const biomes = await client.biomes({
         dimension: job.config.dimension,
         x: biomeX,
         z: biomeZ,
         width: TILE_SAMPLES,
         height: TILE_SAMPLES,
-        scale: 4,
+        scale: 4 * job.config.blockScale,
         y: DIM_Y[job.config.dimension],
       });
       let heights: Float32Array | null = null;
-      if (job.config.dimension === 'overworld') {
+      if (job.config.dimension === 'overworld' && job.config.blockScale <= 2) {
         heights = await client.heights(biomeX >> 2, biomeZ >> 2, TILE_SAMPLES, TILE_SAMPLES);
       }
       if (this.disposed) return;

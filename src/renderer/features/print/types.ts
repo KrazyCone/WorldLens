@@ -34,6 +34,8 @@ export interface TerrainBuildInput {
   singleColor?: Rgb | null;
   columnPalette: (worldX: number, worldZ: number, topY: number, biomeId: number) => ColumnPalette;
   baseColor: Rgb;
+  /** Generated trees and ore veins for seed worlds. Imported chunks keep real blocks. */
+  features?: { seed?: string; biomeNames?: string[] };
 }
 
 export interface MeshData {

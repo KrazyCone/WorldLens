@@ -141,6 +141,16 @@ function unpackIndices(data: BigInt64Array | undefined, count: number, bits: num
   return out;
 }
 
+function stateKey(state: BlockState): string {
+  const props = state.properties;
+  if (!props || !Object.keys(props).length) return state.name;
+  const values = Object.entries(props)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join(',');
+  return `${state.name}[${values}]`;
+}
+
 function readPalette(container: NbtCompound | null): BlockState[] {
   const list = container?.palette;
   if (!Array.isArray(list)) return [{ name: 'minecraft:air' }];
@@ -360,7 +370,7 @@ export function volumeOfChunk(
   };
   for (const [sectionY, section] of chunk.sections) {
     if (section.palette.length === 1 && section.palette[0].name === 'minecraft:air') continue;
-    const localPalette = section.palette.map((state) => paletteId(state.name));
+    const localPalette = section.palette.map((state) => paletteId(stateKey(state)));
     for (let y = 0; y < 16; y++) {
       const columnY = sectionY * 16 + y - range.minY;
       if (columnY < 0 || columnY >= range.height) continue;

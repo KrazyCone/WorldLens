@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
+import java.util.Locale;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 import java.util.ArrayDeque;
@@ -58,6 +59,21 @@ public final class ChunkExporter {
         }
     }
 
+    private static String stateKey(ResourceLocation id, BlockState state) {
+        StringBuilder out = new StringBuilder(id.toString());
+        if (state.getValues().isEmpty()) return out.toString();
+        out.append('[');
+        boolean first = true;
+        for (var entry : state.getValues().entrySet()) {
+            if (!first) out.append(',');
+            first = false;
+            Comparable<?> value = entry.getValue();
+            String text = value instanceof Enum<?> e ? e.name().toLowerCase(Locale.ROOT) : String.valueOf(value);
+            out.append(entry.getKey().getName()).append('=').append(text);
+        }
+        return out.append(']').toString();
+    }
+
     private static JsonObject build(Minecraft client, ClientLevel level, int cx, int cz) {
         LevelChunk chunk;
         try {
@@ -81,7 +97,7 @@ public final class ChunkExporter {
                 for (int y = 0; y < height; y++) {
                     BlockState state = chunk.getBlockState(new BlockPos(x, minY + y, z));
                     ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-                    String name = id == null ? "minecraft:air" : id.toString();
+                    String name = id == null ? "minecraft:air" : stateKey(id, state);
                     int index = paletteIds.computeIfAbsent(name, key -> {
                         palette.add(key);
                         return palette.size() - 1;

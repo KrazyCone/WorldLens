@@ -62,7 +62,7 @@ const idleUpdate: UpdateStatus = { state: 'idle' };
 const idleLive: LiveStatus = { running: false, port: 0, paired: false, players: [] };
 
 const browserApi: WorldLensApi = {
-  version: '0.1.1',
+  version: '0.1.3',
   platform: 'web',
   rendererReady: () => {},
   hardware: async () => detectHardware(),

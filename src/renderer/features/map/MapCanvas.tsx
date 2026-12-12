@@ -3,7 +3,7 @@ import type { Dimension, ImportedChunkSummary, LivePlayer, StructureMarker, Wayp
 import { STRUCTURES } from '../../../shared/structures';
 import type { WorldProvider } from '../../world/provider';
 import { useApp } from '../../state/store';
-import { TILE_BLOCKS, type ChunkBitmapStore, type TileManager, type TileStyle } from './tiles';
+import { TILE_BLOCKS, blockScaleForZoom, type ChunkBitmapStore, type TileManager, type TileStyle } from './tiles';
 import {
   cameraFor,
   cachedOres,
@@ -64,7 +64,9 @@ interface Props {
 const STRUCTURE_COLORS = new Map(STRUCTURES.map((entry) => [entry.type, entry.color]));
 const DIM_Y: Record<Dimension, number> = { overworld: 63, nether: 32, end: 0 };
 const MIN_SCALE = 1;
-const MAX_SCALE = 64;
+const MAX_SCALE = 131_072;
+const WORLD_BORDER = 29_999_984;
+
 const WORLD_LIMIT = 29_999_984;
 
 const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
@@ -131,6 +133,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   const cursorScreen = useRef({ x: 0, y: 0 });
   const hasCursor = useRef(false);
   const tileManager = useRef<TileManager | null>(null);
+  const scratch = useRef<HTMLCanvasElement | null>(null);
   const chunkStore = useRef<ChunkBitmapStore | null>(null);
   const structures = useRef<StructureMarker[]>([]);
   const slimeChunks = useRef<Set<string>>(new Set());
@@ -170,6 +173,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     style: mapStyle,
     showBiomes: layers.biomes !== false,
     showHeight: layers.heightshade !== false,
+    blockScale: blockScaleForZoom(camera.current.scale),
   }), [dimension, mapStyle, layers.biomes, layers.heightshade]);
 
   const clampCenter = useCallback((x: number, z: number) => {
@@ -678,28 +682,56 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
 
     if (provider.kind === 'seed' && tileManager.current) {
       const style = tileStyle();
-      const tx0 = Math.floor((cx - halfW) / TILE_BLOCKS);
-      const tx1 = Math.floor((cx + halfW) / TILE_BLOCKS);
-      const tz0 = Math.floor((cz - halfH) / TILE_BLOCKS);
-      const tz1 = Math.floor((cz + halfH) / TILE_BLOCKS);
+      // At far zoom a tile is a handful of pixels and adjacent biome
+      // samples are far apart. Paint the tiles into a scratch canvas and
+      // blur the composite once, so tile edges stay seamless. Blurring each
+      // tile on its own would leave a visible grid at every tile boundary.
+      const farBlur = style.blockScale >= 8;
+      let tileCtx = ctx;
+      if (farBlur) {
+        if (!scratch.current) scratch.current = document.createElement('canvas');
+        const canvas = scratch.current;
+        if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+          canvas.width = Math.round(width * dpr);
+          canvas.height = Math.round(height * dpr);
+        }
+        const context = canvas.getContext('2d');
+        if (context) {
+          context.setTransform(dpr, 0, 0, dpr, 0, 0);
+          context.clearRect(0, 0, width, height);
+          tileCtx = context;
+        }
+      }
+      const tileBlocks = TILE_BLOCKS * style.blockScale;
+      const tx0 = Math.floor((cx - halfW) / tileBlocks);
+      const tx1 = Math.floor((cx + halfW) / tileBlocks);
+      const tz0 = Math.floor((cz - halfH) / tileBlocks);
+      const tz1 = Math.floor((cz + halfH) / tileBlocks);
       const missing: { tx: number; tz: number; distance: number }[] = [];
       for (let tx = tx0; tx <= tx1; tx++) {
         for (let tz = tz0; tz <= tz1; tz++) {
           const bitmap = tileManager.current.get(tx, tz, style);
-          const x0 = (tx * TILE_BLOCKS - cx) / scale + width / 2;
-          const z0 = (tz * TILE_BLOCKS - cz) / scale + height / 2;
-          const span = TILE_BLOCKS / scale;
+          const x0 = (tx * tileBlocks - cx) / scale + width / 2;
+          const z0 = (tz * tileBlocks - cz) / scale + height / 2;
+          const span = tileBlocks / scale;
           if (bitmap) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(bitmap, x0, z0, span + 0.5, span + 0.5);
+            tileCtx.imageSmoothingEnabled = !farBlur && style.blockScale > 1;
+            tileCtx.drawImage(bitmap, x0, z0, span + 0.5, span + 0.5);
           } else {
-            missing.push({ tx, tz, distance: Math.hypot(tx * TILE_BLOCKS - cx, tz * TILE_BLOCKS - cz) });
+            missing.push({ tx, tz, distance: Math.hypot(tx * tileBlocks - cx, tz * tileBlocks - cz) });
             if (span > 8) {
-              ctx.fillStyle = dark ? '#131820' : '#e7edf3';
-              ctx.fillRect(x0, z0, span + 0.5, span + 0.5);
+              tileCtx.fillStyle = dark ? '#131820' : '#e7edf3';
+              tileCtx.fillRect(x0, z0, span + 0.5, span + 0.5);
             }
           }
         }
+      }
+      if (farBlur && scratch.current) {
+        const blur = Math.min(7, Math.max(2, Math.round(Math.log2(style.blockScale)) - 2));
+        ctx.save();
+        ctx.filter = `blur(${blur}px)`;
+        ctx.drawImage(scratch.current, 0, 0, width, height);
+        ctx.restore();
       }
       if (missing.length) {
         missing.sort((a, b) => a.distance - b.distance);
@@ -710,6 +742,19 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
         setLoading(true);
       } else if (missing.length === 0) {
         setLoading(false);
+      }
+      // The world border is part of the world, not a decoration. It stays in
+      // the same place at every zoom, including the fully zoomed-out view.
+      const borderLeft = (-WORLD_BORDER - cx) / scale + width / 2;
+      const borderTop = (-WORLD_BORDER - cz) / scale + height / 2;
+      const borderSize = (WORLD_BORDER * 2) / scale;
+      if (borderLeft < width && borderTop < height && borderLeft + borderSize > 0 && borderTop + borderSize > 0) {
+        ctx.save();
+        ctx.strokeStyle = dark ? 'rgba(125, 200, 255, 0.72)' : 'rgba(25, 95, 165, 0.72)';
+        ctx.lineWidth = scale > 64 ? 2 : 1.5;
+        ctx.setLineDash(scale > 64 ? [10, 7] : [6, 4]);
+        ctx.strokeRect(borderLeft, borderTop, borderSize, borderSize);
+        ctx.restore();
       }
     } else if (chunkStore.current) {
       const store = chunkStore.current;
@@ -819,7 +864,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
         ctx.strokeStyle = dark ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.8)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, scale > 64 ? 2 : 5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
         if (showLabels || selected) {
@@ -947,7 +992,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     }
 
     // Scale bar ---------------------------------------------------------
-    const options = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
+    const options = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608, 16777216];
     let distance = options[0];
     for (const option of options) {
       if (option / scale <= 140) distance = option;
@@ -968,7 +1013,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     ctx.font = '600 10px -apple-system, Segoe UI, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = dark ? 'rgba(230,237,243,0.85)' : 'rgba(26,34,43,0.85)';
-    ctx.fillText(distance >= 1024 ? `${distance / 1024} km` : `${distance} blocks`, bx + barWidth / 2, by - 8);
+    ctx.fillText(distance >= 1024 ? `${Math.round(distance / 1024)} km` : `${distance} blocks`, bx + barWidth / 2, by - 8);
 
     // Chunk highlight at cursor ----------------------------------------
     if (hasCursor.current && layers.grid === true && scale <= 8) {

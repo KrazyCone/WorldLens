@@ -517,6 +517,7 @@ export function PrintPage({ navigate }: PageProps) {
         singleColor: single,
         baseColor: single ?? blockColor('stone'),
         columnPalette: (wx, wz, top, biomeId) => columnPalette(p, wx, wz, top, biomeId),
+        features: p.kind === 'seed' ? { seed: p.seed, biomeNames: p.biomeNames } : undefined,
       });
       if (id !== buildIdRef.current) return;
       if (!world.solidCount) {

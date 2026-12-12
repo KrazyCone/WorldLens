@@ -12,7 +12,7 @@ import java.util.List;
 /** Loader-independent entry points used by the Fabric, Forge and NeoForge modules. */
 public final class WorldLensCompanion {
     public static final String MOD_ID = "worldlens";
-    public static final String VERSION = "0.1.1";
+    public static final String VERSION = "0.1.3";
     private static final List<SyncedWaypoint> waypoints = Collections.synchronizedList(new ArrayList<>());
 
     private WorldLensCompanion() {

@@ -4,6 +4,7 @@ import { BLOCK_DEFS, TINTED_TEXTURES } from './blocks';
 import { blockColor } from '../../world/blocks';
 import { drawFallbackTile, TILE as TILE_SIZE } from './fallbackTextures';
 import { BUNDLED_TEXTURES_CREDIT, loadBundledTextures } from './bundledTextures';
+import { api } from '../../platform';
 
 const COLUMNS = 32;
 
@@ -19,6 +20,8 @@ export interface ViewerAtlas {
   tileOf(name: string): number | null;
   has(name: string): boolean;
   uv(name: string): TextureUv | null;
+  /** Advance animated water, lava and fire tiles. Safe to call every frame. */
+  animate(time: number): void;
   dispose(): void;
 }
 
@@ -67,6 +70,16 @@ function fallbackTile(name: string, style: TextureStyle): HTMLCanvasElement {
   return drawFallbackTile(name, style, blockColor(name.replace(/^minecraft:/, '')), TINTED_TEXTURES.has(name));
 }
 
+interface AnimatedTile {
+  bitmap: ImageBitmap;
+  x: number;
+  y: number;
+  frameWidth: number;
+  frameHeight: number;
+  frames: number;
+  lastFrame: number;
+}
+
 function buildAtlas(
   raw: Map<string, ImageBitmap>,
   style: TextureStyle,
@@ -97,6 +110,7 @@ function buildAtlas(
 
   const tiles = new Map<string, number>();
   const drawn = new Set<string>();
+  const animated: AnimatedTile[] = [];
 
   ordered.forEach((name, index) => {
     tiles.set(name, index);
@@ -114,8 +128,12 @@ function buildAtlas(
     }
     if (bitmap) {
       const frame = Math.min(bitmap.width, bitmap.height);
-      // Animated textures are vertical strips; the first frame is representative.
       ctx.drawImage(bitmap, 0, 0, frame, frame, x, y, TILE_SIZE, TILE_SIZE);
+      // Animated block textures are vertical strips. Keep the strip so the
+      // atlas can show the next frame, as the game does.
+      if (bitmap.height > bitmap.width && bitmap.height % bitmap.width === 0) {
+        animated.push({ bitmap, x, y, frameWidth: bitmap.width, frameHeight: bitmap.width, frames: bitmap.height / bitmap.width, lastFrame: -1 });
+      }
       drawn.add(name);
     } else if (!drawn.has(name)) {
       ctx.drawImage(fallbackTile(name, style), x, y);
@@ -154,6 +172,34 @@ function buildAtlas(
     };
   };
 
+  let lastSwap = -1;
+  const animate = (time: number) => {
+    if (!animated.length) return;
+    const frame = Math.floor(time * 10);
+    if (frame === lastSwap) return;
+    lastSwap = frame;
+    let changed = false;
+    for (const tile of animated) {
+      const next = frame % tile.frames;
+      if (next === tile.lastFrame) continue;
+      tile.lastFrame = next;
+      ctx.clearRect(tile.x, tile.y, TILE_SIZE, TILE_SIZE);
+      ctx.drawImage(
+        tile.bitmap,
+        0,
+        next * tile.frameHeight,
+        tile.frameWidth,
+        tile.frameHeight,
+        tile.x,
+        tile.y,
+        TILE_SIZE,
+        TILE_SIZE,
+      );
+      changed = true;
+    }
+    if (changed) texture.needsUpdate = true;
+  };
+
   return {
     texture,
     columns: COLUMNS,
@@ -168,7 +214,13 @@ function buildAtlas(
       const tile = resolve(name);
       return tile == null ? null : uvFor(tile);
     },
-    dispose: () => texture.dispose(),
+    animate,
+    dispose: () => {
+      // The source bitmaps belong to the bundled/local texture caches and are
+      // reused by the next atlas. Closing them here made a reopened viewer
+      // draw from closed ImageBitmaps and lose its textures.
+      texture.dispose();
+    }
   };
 }
 
@@ -177,20 +229,55 @@ function buildAtlas(
  * the app, so no Minecraft installation is needed; `worldlens` uses the
  * original flat art. Missing tiles are painted from code in both styles.
  */
-export async function loadViewerAtlas(style: TextureStyle = 'minecraft'): Promise<ViewerAtlas> {
+const localCache = new Map<string, Map<string, ImageBitmap>>();
+
+async function loadLocalTextures(version?: string): Promise<{ source: string; textures: Map<string, ImageBitmap> } | null> {
+  const key = version?.trim() ?? '';
+  let decoded = localCache.get(key);
+  if (!decoded) {
+    decoded = new Map();
+    try {
+      const payload = await api.loadBlockTextures(version);
+      for (const entry of payload.textures) {
+        try {
+          const bytes = Uint8Array.from(atob(entry.data), (char) => char.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+          decoded.set(entry.name.toLowerCase(), bitmap);
+        } catch {
+          /* a broken texture is replaced by the fallback tile */
+        }
+      }
+      if (payload.source && decoded.size >= 8) localCache.set(key, decoded);
+      else if (decoded.size < 8) decoded = new Map();
+    } catch {
+      decoded = new Map();
+    }
+  }
+  if (decoded.size < 8) return null;
+  return { source: `Your Minecraft installation (${decoded.size} block textures)`, textures: decoded };
+}
+
+/**
+ * Build the block atlas. `minecraft` prefers the textures from the player's
+ * own Minecraft installation, then the bundled Pixel Perfection pack, then
+ * tiles painted from code. No Mojang image is shipped with WorldLens.
+ */
+export async function loadViewerAtlas(style: TextureStyle = 'minecraft', version?: string): Promise<ViewerAtlas> {
   if (style === 'worldlens') {
     return buildAtlas(new Map(), style, 'WorldLens original textures', null, false);
   }
 
-  const raw = await loadBundledTextures();
+  const bundled = await loadBundledTextures();
+  const local = await loadLocalTextures(version);
+  const raw = new Map(bundled);
+  if (local) for (const [name, bitmap] of local.textures) raw.set(name, bitmap);
   const atlas = buildAtlas(
     raw,
     style,
-    'Minecraft-like (built in)',
-    BUNDLED_TEXTURES_CREDIT,
+    local ? 'Minecraft (your installed game)' : 'Minecraft-like (built in)',
+    local ? local.source : BUNDLED_TEXTURES_CREDIT,
     raw.size > 0,
   );
-  for (const bitmap of raw.values()) bitmap.close();
-  raw.clear();
+  // Both caches keep their bitmaps for later style changes and animations.
   return atlas;
 }

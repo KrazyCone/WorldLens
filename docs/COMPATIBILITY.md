@@ -42,7 +42,7 @@ Imported worlds are scanned block by block, so those hits are exact. Chunks stre
 | NeoForge | 1.21.1 | Source and build file included |
 | Forge | 1.20.1 | Source and build file included |
 
-The desktop bridge side is tested by the app's type checks and protocol code. The 0.1.1 protocol adds `chunk_request` and `chunk` messages: the app asks for chunk coordinates, and the mod replies with a palette plus run-length-encoded block indices for one column-complete chunk per client tick. It only reads chunks the client has already loaded and never forces a chunk load. The mod JARs have not been compiled in this repository's environment because a Minecraft development setup and a JDK are required. No mod has been published to CurseForge, and the end-to-end verified-chunk path has not been run against a live client here.
+The desktop bridge side is tested by the app's type checks and protocol code. The 0.1.3 protocol adds `chunk_request` and `chunk` messages: the app asks for chunk coordinates, and the mod replies with a palette plus run-length-encoded block indices for one column-complete chunk per client tick. Palettes carry block-state keys such as `minecraft:oak_log[axis=x]` so log, stair and slab orientation survives the bridge. It only reads chunks the client has already loaded and never forces a chunk load. The mod JARs have not been compiled in this repository's environment because a Minecraft development setup and a JDK are required. No mod has been published to CurseForge, and the end-to-end verified-chunk path has not been run against a live client here.
 
 ## Distant terrain
 

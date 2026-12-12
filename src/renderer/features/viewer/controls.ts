@@ -2,7 +2,7 @@ import { Vector3, type PerspectiveCamera } from 'three';
 
 export type CameraMode = 'fly' | 'orbit';
 
-const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft', 'ControlRight', 'KeyQ', 'KeyE']);
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'KeyQ', 'KeyE']);
 
 export interface PickerEvent {
   clientX: number;
@@ -267,12 +267,12 @@ export class ViewerControls {
     if (this.keys.has('KeyS')) move.sub(forward);
     if (this.keys.has('KeyD')) move.add(right);
     if (this.keys.has('KeyA')) move.sub(right);
-    // Left Control descends and Space rises. These are the defaults the user
-    // asked for; Shift is no longer a movement key.
+    // Left Control descends and Space rises. Shift makes the camera fly faster.
     if (this.keys.has('Space')) move.y += 1;
     if (this.keys.has('ControlLeft') || this.keys.has('ControlRight')) move.y -= 1;
+    const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     if (move.lengthSq() > 0) {
-      move.normalize().multiplyScalar(this.speed * dt);
+      move.normalize().multiplyScalar(this.speed * (boost ? 3 : 1) * dt);
       if (this.mode === 'orbit') this.target.add(move);
       else this.camera.position.add(move);
     }

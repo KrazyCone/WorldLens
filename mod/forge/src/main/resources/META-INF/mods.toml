@@ -4,7 +4,7 @@ license="MIT"
 
 [[mods]]
 modId="worldlens"
-version="0.1.1"
+version="0.1.3"
 displayName="WorldLens Companion"
 description='''Sends client-visible world and player state to the WorldLens desktop app over a local, token-protected bridge.'''
 

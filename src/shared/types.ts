@@ -273,6 +273,8 @@ export interface UpdateStatus {
   percent?: number;
   message?: string;
   releaseNotes?: string;
+  /** macOS updates open a disk image instead of installing silently. */
+  manual?: boolean;
 }
 
 export interface MinecraftInstallation {

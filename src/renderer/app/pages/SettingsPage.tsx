@@ -321,7 +321,7 @@ export function SettingsPage(_props: PageProps) {
                 <Button variant="primary" icon="download" onClick={() => void api.downloadUpdate()}>Download {update.version}</Button>
               )}
               {update.state === 'downloading' && <div className="progress"><div style={{ width: `${(update.percent ?? 0) * 100}%` }} /></div>}
-              {update.state === 'ready' && <Button variant="primary" icon="check" onClick={() => void api.installUpdate()}>Restart and install</Button>}
+              {update.state === 'ready' && <Button variant="primary" icon="check" onClick={() => void api.installUpdate()}>{update.manual ? 'Open installer' : 'Restart and install'}</Button>}
               <Button icon="refresh" onClick={() => void checkUpdates()} loading={checking}>Check for updates</Button>
             </div>
           </Panel>

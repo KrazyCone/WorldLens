@@ -409,6 +409,7 @@ export function ViewerCanvas({
         trees: treesEnabled,
         geodes,
         mineshafts,
+        structures: currentStructures,
       });
 
       disposeChunkObject(chunkObjects.get(chunkKey));
@@ -636,7 +637,7 @@ export function ViewerCanvas({
           const list = Array.from(merged.values());
           const nextGeodes = list.filter((structure) => structure.key === 'geode');
           const nextShafts = list.filter((structure) => structure.key === 'mineshaft');
-          const featureKey = [...nextGeodes, ...nextShafts]
+          const featureKey = list
             .map((structure) => `${structure.id}:${structure.y ?? 0}`)
             .sort()
             .join('|');
@@ -1064,7 +1065,7 @@ export function ViewerCanvas({
       if (!force && style === atlasStyle) return;
       atlasStyle = style;
       const token = ++atlasToken;
-      void loadViewerAtlas(style)
+      void loadViewerAtlas(style, world.version)
         .then((loaded) => {
           if (!alive || token !== atlasToken) {
             loaded.dispose();
@@ -1190,6 +1191,7 @@ export function ViewerCanvas({
       sun.position.set(camera.position.x + 120, camera.position.y + 220, camera.position.z + 80);
       sun.target.position.copy(camera.position);
       updateLabelScales([structureMarkers, waypointMarkers, playerMarkers], camera.position);
+      atlas?.animate(now / 1000);
 
       renderer.render(scene, camera);
       frames++;
