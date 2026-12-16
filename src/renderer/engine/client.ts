@@ -3,6 +3,7 @@ import type {
   EngineRequest,
   EngineResponse,
   HeightGrid,
+  MapTileSamples,
   OreQueryMessage,
   StructureQuery,
   StructureResult,
@@ -125,8 +126,13 @@ export class EngineClient {
     });
   }
 
-  heights(x: number, z: number, width: number, height: number): Promise<Float32Array> {
-    return this.request<Float32Array>({ kind: 'heights', x, z, width, height });
+  heights(x: number, z: number, width: number, height: number, stride?: number): Promise<Float32Array> {
+    return this.request<Float32Array>(stride && stride > 1 ? { kind: 'heights', x, z, width, height, stride } : { kind: 'heights', x, z, width, height });
+  }
+
+  /** One map tile: biome samples plus the coarse height grid. */
+  mapTile(rect: { dimension: Dimension; tx: number; tz: number; bpp: number; size: number; sea: number }): Promise<MapTileSamples> {
+    return this.request<MapTileSamples>({ kind: 'mapTile', ...rect });
   }
 
   terrain(dimension: Dimension, chunks: { cx: number; cz: number }[], onProgress?: (n: number) => void) {

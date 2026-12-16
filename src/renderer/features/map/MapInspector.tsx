@@ -29,8 +29,6 @@ interface Props {
 }
 
 const LAYERS: { key: string; label: string; hint: string }[] = [
-  { key: 'biomes', label: 'Biomes', hint: 'Colour each tile by its Minecraft biome.' },
-  { key: 'heightshade', label: 'Height shading', hint: 'Hillshade and altitude shading from the surface height map.' },
   { key: 'structure', label: 'Structures', hint: 'Villages, temples, monuments, fortresses and more.' },
   { key: 'slime', label: 'Slime chunks', hint: 'Java Overworld slime spawn chunks, computed from the seed.' },
   { key: 'grid', label: 'Chunk grid', hint: '16 block chunk boundaries.' },
@@ -106,8 +104,6 @@ export function MapInspector(props: Props) {
         <div className="insp-layers">
           {LAYERS.map((layer) => {
             const disabled =
-              (layer.key === 'biomes' && providerKind !== 'seed') ||
-              (layer.key === 'heightshade' && (providerKind !== 'seed' || dimension !== 'overworld')) ||
               (layer.key === 'slime' && dimension !== 'overworld') ||
               (layer.key === 'players' && !hasPlayers);
             if (disabled) return null;
@@ -315,13 +311,14 @@ export function MapInspector(props: Props) {
         </div>
         {dimension !== 'overworld' ? (
           <div className="hint">
-            Surface heights are an Overworld concept. {dimension === 'nether' ? 'Nether' : 'End'} biomes are drawn without
-            height shading.
+            {dimension === 'nether'
+              ? 'Nether heights use cut sampling (Y 100): solid columns stop at Y 101, otherwise the map samples the floor below. Biomes use flat colours with no water depth shading.'
+              : 'End heights use island density: columns with no terrain use the dark void colour. Biomes use flat colours with no water depth shading.'}
           </div>
         ) : (
           <div className="hint">
-            Biome samples are 4 blocks wide, so the map is exact at biome scale but not block-smooth. The 3D view samples
-            the terrain volume at block resolution.
+            The seed map uses flat biome colours per sampled point, darker water by depth, and crisp pixels at every
+            zoom. The 3D view samples the terrain volume at block resolution.
           </div>
         )}
       </div>

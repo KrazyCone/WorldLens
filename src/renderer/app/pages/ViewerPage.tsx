@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Dimension, LabelSettings, LivePlayer, LiveStatus } from '../../../shared/types';
+import type { Dimension, LabelSettings } from '../../../shared/types';
 import { STRUCTURES, STRUCTURE_BY_KEY } from '../../../shared/structures';
 import { Icon } from '../../components/Icon';
 import { Badge, Button, ColorPicker, Field, Modal, Segmented, TextInput, Toggle, Tip } from '../../components/ui';
-import { api } from '../../platform';
-import { ViewerCanvas, type ViewerHoverBlock, type ViewerStats } from '../../features/viewer/ViewerCanvas';
-import type { CameraMode } from '../../features/viewer/controls';
+import type { ViewerStats } from '../../features/viewer/types';
+import { GlViewer } from '../../features/viewer/gl/GlViewer';
+import { shouldReturnTo2D } from '../../features/viewer/autoReturn';
+import { requestMapFocus, suppressHandOff } from '../../features/map/handoff';
+import type { CameraMode } from '../../features/viewer/types';
 import { WAYPOINT_COLORS, useApp } from '../../state/store';
 import { provider } from '../../world/provider';
 import type { PageProps } from './types';
@@ -25,6 +27,7 @@ const EMPTY_STATS: ViewerStats = {
   lodTiles: 0,
   lodTriangles: 0,
 };
+
 
 const LABEL_ROWS: { key: keyof LabelSettings; label: string; hint: string }[] = [
   { key: 'structures', label: 'Structure labels', hint: 'Village, stronghold and feature name plates.' },
@@ -60,14 +63,13 @@ export function ViewerPage({ navigate }: PageProps) {
   const performancePreset = settings.performance.preset;
 
   const [stats, setStats] = useState<ViewerStats>(EMPTY_STATS);
+  const latestStats = useRef(stats);
+  latestStats.current = stats;
   const [mode, setMode] = useState<CameraMode>('fly');
   const [caves, setCaves] = useState(true);
   const [trees, setTrees] = useState(true);
-  const [rebuildNonce, setRebuildNonce] = useState(0);
   const [textureInfo, setTextureInfo] = useState<{ label: string; source: string | null } | null>(null);
-  const [hoverBlock, setHoverBlock] = useState<ViewerHoverBlock | null>(null);
   const [biomeName, setBiomeName] = useState<string | null>(null);
-  const [players, setPlayers] = useState<LivePlayer[]>([]);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [labelsTab, setLabelsTab] = useState<'labels' | 'structures'>('labels');
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -105,19 +107,22 @@ export function ViewerPage({ navigate }: PageProps) {
     selectStructure(null);
   }, [world.dimension, selectStructure]);
 
-  // Player name plates use the same live status the map reads.
+  // High in the sky the 3D view has little detail to add, so it hands the
+  // camera spot to the 2D map at a wide zoom. The hand-off guard stops the
+  // map from diving straight back into 3D at that zoom.
+  const highUp = shouldReturnTo2D(stats.y, settings.autoSwitchTo2D);
   useEffect(() => {
-    let alive = true;
-    const apply = (status: LiveStatus) => {
-      if (alive) setPlayers(status.players ?? []);
-    };
-    void api.getLiveStatus().then(apply).catch(() => {});
-    const off = api.onLiveState(apply);
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
+    if (!highUp) return;
+    const timer = window.setTimeout(() => {
+      const latest = latestStats.current;
+      suppressHandOff();
+      requestMapFocus(Math.round(latest.x), Math.round(latest.z), 4);
+      setCenter(Math.round(latest.x), Math.round(latest.z));
+      navigate('map');
+      toast('High above the world — back on the 2D map. Settings → Map turns this off.', 'info');
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [highUp, navigate, setCenter, toast]);
 
   // One biome lookup every 2.5 s for the corner label, never per frame. The
   // camera position is read through a ref so the 2 Hz stats update does not
@@ -144,7 +149,6 @@ export function ViewerPage({ navigate }: PageProps) {
     };
   }, [settings.labels.biomes, world.dimension]);
 
-  const labels = settings.labels;
   const dimensionStructures = useMemo(
     () => STRUCTURES.filter((entry) => entry.dimension === world.dimension),
     [world.dimension],
@@ -203,25 +207,19 @@ export function ViewerPage({ navigate }: PageProps) {
 
   return (
     <div className="viewer-page">
-      <ViewerCanvas
+      <GlViewer
         worldKey={worldKey}
         dimension={world.dimension}
         initialFocus={initialFocus}
         initialCenter={world.center}
         caves={caves}
         trees={trees}
-        labels={labels}
-        structureVisibility={settings.structureVisibility.viewer}
-        players={players}
         mode={mode}
-        rebuildNonce={rebuildNonce}
         teleport={teleport}
         onCreateWaypoint={(point) => openWaypointDraft(point)}
-        onSelectStructure={(structure) => selectStructure(structure)}
         onStats={setStats}
         onModeChange={setMode}
         onTextureInfo={setTextureInfo}
-        onHoverBlock={setHoverBlock}
       />
 
       <div className="viewer-hud top-left">
@@ -239,9 +237,9 @@ export function ViewerPage({ navigate }: PageProps) {
           <div className="viewer-row" style={{ flexWrap: 'wrap' }}>
             <Badge>{stats.chunks} chunks</Badge>
             <Badge>{formatTriangles(stats.triangles)} tris</Badge>
-            {settings.performance.distantTerrain && stats.lodTiles > 0 && (
-              <Badge title={`${stats.lodTiles} simplified distant tiles, ${formatTriangles(stats.lodTriangles)} triangles`}>
-                LOD {stats.lodTiles} · {formatTriangles(stats.lodTriangles)}
+            {stats.lodTiles > 0 && (
+              <Badge title={`${stats.lodTiles} LOD nodes, ${formatTriangles(stats.lodTriangles)} triangles`}>
+                LOD nodes {stats.lodTiles}
               </Badge>
             )}
             {stats.verifiedChunks > 0 && (
@@ -254,26 +252,17 @@ export function ViewerPage({ navigate }: PageProps) {
             <Badge
               title={
                 textureInfo?.source
-                  ? `Block textures: ${textureInfo.source}. They ship inside WorldLens, so Minecraft does not need to be installed.`
-                  : 'Using the built-in generated textures for this style.'
+                  ? `Block textures: ${textureInfo.source}. Read from your own Minecraft installation.`
+                  : 'No Minecraft installation found. These tiles are drawn from code as a preview.'
               }
             >
               {textureInfo ? textureInfo.label : 'Textures…'}
             </Badge>
-            {stats.pending > 0 && <span className="spinner" title={`${stats.pending} chunks queued`} />}
+            {stats.pending > 0 && <span className="spinner" title={`${stats.pending} chunks or LOD nodes queued`} />}
           </div>
           <div className="viewer-row">
             <Toggle checked={caves} onChange={setCaves} label="Cave surfaces" />
             <Toggle checked={trees} onChange={setTrees} label="Trees" />
-            <div className="spacer" />
-            <Button size="sm" variant="ghost" icon="filter" onClick={() => setLabelsOpen(true)}>
-              Labels & structures
-            </Button>
-            <Tip text="Rebuild the loaded terrain">
-              <button className="btn ghost icon" aria-label="Rebuild terrain" onClick={() => setRebuildNonce((value) => value + 1)}>
-                <Icon name="refresh" size={13} />
-              </button>
-            </Tip>
           </div>
         </div>
       </div>
@@ -320,17 +309,6 @@ export function ViewerPage({ navigate }: PageProps) {
           </div>
         </div>
       </div>
-
-      {settings.labels.blocks && hoverBlock && (
-        <div className="viewer-hover-label">
-          <span className="mono">
-            X {hoverBlock.x} · Y {hoverBlock.y} · Z {hoverBlock.z}
-          </span>
-          <Badge tone={hoverBlock.verified ? 'accent' : undefined}>
-            {hoverBlock.verified ? 'verified blocks' : 'generated'}
-          </Badge>
-        </div>
-      )}
 
       {settings.labels.biomes && biomeName && (
         <div className="viewer-biome-label">

@@ -1,12 +1,9 @@
 /**
- * Procedural block textures. These are drawn from code, never copied from the
- * game: the app only reads Mojang's files from the user's own installation at
- * runtime. `minecraft` aims at the vanilla look, `worldlens` is the original
- * flat texture set.
+ * Procedural preview textures. These are drawn from code, never copied from
+ * the game, and are used only for tiles that are not in the user's Minecraft
+ * installation (or when no installation is found at all).
  */
 export const TILE = 16;
-
-export type FallbackStyle = 'minecraft' | 'worldlens';
 
 type Rgb = [number, number, number];
 
@@ -594,47 +591,25 @@ function drawMinecraftTile(tile: Tile, key: string, rand: () => number) {
   specks(tile, rand, [104, 104, 104], 18);
 }
 
-function drawWorldLensTile(tile: Tile, key: string, rand: () => number, base: Rgb) {
-  for (let y = 0; y < TILE; y++) {
-    for (let x = 0; x < TILE; x++) {
-      const jitter = 0.82 + rand() * 0.3;
-      const edge = x === 0 || y === 0 || x === TILE - 1 || y === TILE - 1 ? 0.92 : 1;
-      tile.set(x, y, shade(base, jitter * edge));
-    }
-  }
-  if (key === 'grass_block_side' || key === 'grass_side') {
-    for (let y = 0; y < 4; y++) for (let x = 0; x < TILE; x++) tile.set(x, y, [104, 168, 76]);
-  }
-}
-
 /**
  * Draw a 16x16 tile for a Minecraft texture name. Deterministic: the same name
  * always gives the same pixels, so the atlas does not shimmer between loads.
  */
-export function drawFallbackTile(
-  name: string,
-  style: FallbackStyle,
-  blockColor: Rgb,
-  tinted = false,
-): HTMLCanvasElement {
+export function drawFallbackTile(name: string, tinted = false): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = TILE;
   canvas.height = TILE;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return canvas;
 
   const key = name.replace(/^minecraft:/, '').toLowerCase();
   const rand = rng(hashString(key));
   const tile = new Tile(TILE, TILE);
 
-  if (style === 'worldlens') {
-    drawWorldLensTile(tile, key, rand, tinted ? [232, 232, 232] : blockColor);
-  } else {
-    drawMinecraftTile(tile, key, rand);
-    // Grass and foliage textures stay bright grey so the biome tint applied by
-    // the mesher supplies the colour, exactly like the real game textures.
-    if (tinted) tile.toTintGrey();
-  }
+  drawMinecraftTile(tile, key, rand);
+  // Grass and foliage textures stay bright grey so the biome tint applied by
+  // the mesher supplies the colour, exactly like the real game textures.
+  if (tinted) tile.toTintGrey();
 
   ctx.putImageData(tile.data, 0, 0);
   return canvas;

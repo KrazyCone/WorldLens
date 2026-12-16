@@ -162,6 +162,59 @@ describe('terrain assembly', () => {
     expect(world.palette.length).toBeGreaterThanOrEqual(2); // water gets a colour
   });
 
+  it('adds predicted trees to a seed-world print and counts every block once', () => {
+    const chunk = flatChunk();
+    const base = {
+      chunks: [chunk],
+      unitsPerBlock: 1,
+      yMin: 60,
+      yMax: 78,
+      baseVoxels: 0,
+      hollow: false,
+      wallVoxels: 1,
+      baseColor: [80, 80, 80] as [number, number, number],
+      columnPalette: () => ({ surface: [96, 158, 58] as [number, number, number], soil: [134, 96, 67] as [number, number, number], stone: [125, 125, 125] as [number, number, number] }),
+    };
+    const plain = buildVoxelWorld(base);
+    const withTrees = buildVoxelWorld({ ...base, features: { seed: '262', biomeNames: ['plains', 'plains'] } });
+    expect(withTrees.solidCount).toBeGreaterThan(plain.solidCount);
+    let counted = 0;
+    for (const value of withTrees.solid) if (value) counted++;
+    expect(withTrees.solidCount).toBe(counted);
+  });
+
+  it('recolours underground stone with predicted seed ores', () => {
+    const minY = -64;
+    const height = 320;
+    const solid = new Uint8Array(256 * height).fill(1);
+    const biomes = new Int32Array(256).fill(1);
+    const chunk: ChunkTerrain = {
+      cx: 0,
+      cz: 0,
+      dimension: 'overworld',
+      minY,
+      height,
+      solid,
+      surface: new Int32Array(256).fill(64),
+      biomes,
+    };
+    const base = {
+      chunks: [chunk],
+      unitsPerBlock: 1,
+      yMin: -64,
+      yMax: 60,
+      baseVoxels: 0,
+      hollow: false,
+      wallVoxels: 1,
+      baseColor: [80, 80, 80] as [number, number, number],
+      columnPalette: () => ({ surface: [96, 158, 58] as [number, number, number], soil: [134, 96, 67] as [number, number, number], stone: [125, 125, 125] as [number, number, number] }),
+    };
+    const plain = buildVoxelWorld(base);
+    const withOres = buildVoxelWorld({ ...base, features: { seed: '262', biomeNames: ['plains'] } });
+    expect(withOres.palette.length).toBeGreaterThan(plain.palette.length);
+    expect(withOres.solidCount).toBe(plain.solidCount);
+  });
+
   it('scales and splits against the printer bed', () => {
     const plan = planSplit({ width: 200, depth: 50, height: 40 }, 2, { x: 200, y: 200, z: 200 });
     expect(plan.nx).toBe(3);

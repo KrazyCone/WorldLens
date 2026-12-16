@@ -2,9 +2,6 @@ export type Edition = 'java' | 'bedrock';
 export type Dimension = 'overworld' | 'nether' | 'end';
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type PerformancePreset = 'low' | 'medium' | 'high' | 'ultra';
-/** `minecraft` uses the texture pack built into the app; `worldlens` is the original flat fallback art. */
-export type TextureStyle = 'minecraft' | 'worldlens';
-
 export const DIMENSIONS: Dimension[] = ['overworld', 'nether', 'end'];
 
 export interface VersionOption {
@@ -209,10 +206,10 @@ export interface AppSettings {
   performance: PerformanceSettings;
   reduceMotion: boolean;
   mapTileSize: number;
-  mapStyle: 'minecraft' | 'terrain';
   /** Open the 3D viewer when the map is zoomed in far enough. */
   autoSwitchTo3D: boolean;
-  textureStyle: TextureStyle;
+  /** Open the 2D map when the 3D camera rises above the high-altitude limit. */
+  autoSwitchTo2D: boolean;
   showChunkGrid: boolean;
   showCoordinates: boolean;
   cameraSpeed: number;
@@ -273,6 +270,8 @@ export interface UpdateStatus {
   percent?: number;
   message?: string;
   releaseNotes?: string;
+  /** macOS updates open a disk image instead of installing silently. */
+  manual?: boolean;
 }
 
 export interface MinecraftInstallation {

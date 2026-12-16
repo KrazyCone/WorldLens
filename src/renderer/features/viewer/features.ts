@@ -1,6 +1,6 @@
 import type { StructureMarker } from '../../../shared/types';
 import { featureY, hash2, seedToNumber, structureDepth } from '../../../shared/features';
-import { BLOCK } from './blocks';
+import { BLOCK, type PlantSpecies } from './blocks';
 
 export { featureY, seedToNumber, structureDepth };
 
@@ -38,6 +38,109 @@ const BIOME_TREES: { match: (biome: string) => boolean; species: TreeSpecies; ch
   { match: (b) => b.includes('snowy_plains'), species: 'spruce', chance: 0.0015 },
   { match: (b) => b.includes('plains') || b.includes('meadow') || b.includes('sunflower'), species: 'oak', chance: 0.004 },
 ];
+
+export interface PlantPlacement {
+  species: PlantSpecies;
+  /** Tall grass fills two voxels: a lower plant and an upper plant. */
+  tall: boolean;
+}
+
+type FlowerSpecies = Exclude<PlantSpecies, 'short_grass' | 'fern' | 'tall_grass'>;
+
+const FLOWER_MIX = {
+  dandelion: 0.16,
+  poppy: 0.16,
+  cornflower: 0.12,
+  oxeye_daisy: 0.12,
+  azure_bluet: 0.1,
+  allium: 0.1,
+  red_tulip: 0.06,
+  orange_tulip: 0.06,
+  white_tulip: 0.06,
+  pink_tulip: 0.06,
+  lily_of_the_valley: 0.1,
+} satisfies Record<FlowerSpecies, number>;
+
+function flowerMix(species: FlowerSpecies[]): { species: FlowerSpecies; weight: number }[] {
+  const total = species.reduce((sum, entry) => sum + FLOWER_MIX[entry], 0);
+  return species.map((entry) => ({ species: entry, weight: FLOWER_MIX[entry] / total }));
+}
+
+const MEADOW_FLOWERS = flowerMix([
+  'dandelion',
+  'poppy',
+  'cornflower',
+  'oxeye_daisy',
+  'azure_bluet',
+  'allium',
+  'red_tulip',
+  'orange_tulip',
+  'white_tulip',
+  'pink_tulip',
+]);
+const FLOWER_FOREST_FLOWERS = flowerMix([
+  'dandelion',
+  'poppy',
+  'cornflower',
+  'oxeye_daisy',
+  'azure_bluet',
+  'allium',
+  'red_tulip',
+  'orange_tulip',
+  'white_tulip',
+  'pink_tulip',
+  'lily_of_the_valley',
+]);
+const SUNFLOWER_PLAINS_FLOWERS = flowerMix(['dandelion', 'poppy', 'cornflower', 'oxeye_daisy']);
+const WILD_FLOWERS = flowerMix(['dandelion', 'poppy', 'oxeye_daisy']);
+const FOREST_FLOWERS = flowerMix(['dandelion', 'poppy', 'lily_of_the_valley']);
+
+const PLANT_RULES: {
+  match: (biome: string) => boolean;
+  grass: number;
+  fern: number;
+  tall: number;
+  flowers: number;
+  mix: { species: FlowerSpecies; weight: number }[];
+}[] = [
+  { match: (b) => b === 'flower_forest', grass: 0.08, fern: 0, tall: 0.03, flowers: 0.14, mix: FLOWER_FOREST_FLOWERS },
+  { match: (b) => b === 'meadow', grass: 0.05, fern: 0, tall: 0.04, flowers: 0.13, mix: MEADOW_FLOWERS },
+  { match: (b) => b === 'sunflower_plains', grass: 0.06, fern: 0, tall: 0.03, flowers: 0.08, mix: SUNFLOWER_PLAINS_FLOWERS },
+  { match: (b) => b === 'plains', grass: 0.05, fern: 0, tall: 0.015, flowers: 0.018, mix: WILD_FLOWERS },
+  { match: (b) => b === 'cherry_grove', grass: 0.04, fern: 0, tall: 0.02, flowers: 0.012, mix: WILD_FLOWERS },
+  { match: (b) => b === 'forest' || b === 'birch_forest' || b === 'old_growth_birch_forest', grass: 0.03, fern: 0, tall: 0.02, flowers: 0.018, mix: FOREST_FLOWERS },
+  { match: (b) => b === 'dark_forest' || b === 'pale_garden', grass: 0.025, fern: 0, tall: 0.01, flowers: 0.008, mix: FOREST_FLOWERS },
+  { match: (b) => b === 'taiga' || b === 'old_growth_pine_taiga' || b === 'old_growth_spruce_taiga', grass: 0.02, fern: 0.04, tall: 0.01, flowers: 0, mix: [] },
+  { match: (b) => b === 'savanna' || b === 'savanna_plateau' || b === 'windswept_savanna', grass: 0.06, fern: 0, tall: 0.02, flowers: 0.005, mix: WILD_FLOWERS },
+  { match: (b) => b === 'jungle' || b === 'sparse_jungle' || b === 'bamboo_jungle', grass: 0.04, fern: 0.03, tall: 0.02, flowers: 0.004, mix: WILD_FLOWERS },
+  { match: (b) => b === 'swamp' || b === 'mangrove_swamp', grass: 0.025, fern: 0, tall: 0.01, flowers: 0, mix: [] },
+];
+
+function pickFlower(mix: { species: FlowerSpecies; weight: number }[], roll: number): FlowerSpecies | null {
+  let remaining = roll;
+  for (const entry of mix) {
+    if (remaining < entry.weight) return entry.species;
+    remaining -= entry.weight;
+  }
+  return mix.length ? mix[mix.length - 1].species : null;
+}
+
+/** Deterministic ground cover for a grass/moss column, matching the biome flora mix. */
+export function plantForColumn(seed: number, wx: number, wz: number, biomeName: string): PlantPlacement | null {
+  const biome = biomeName.toLowerCase();
+  if (!biome || biome.includes('ocean') || biome.includes('river') || biome.includes('beach') || biome.includes('snow') || biome.includes('frozen') || biome.includes('ice')) return null;
+  const rule = PLANT_RULES.find((entry) => entry.match(biome));
+  if (!rule) return null;
+  const roll = hash2(seed, wx, wz, 0x9a3f1c27) / 0x100000000;
+  if (roll < rule.tall) return { species: 'tall_grass', tall: true };
+  if (roll < rule.tall + rule.grass) return { species: 'short_grass', tall: false };
+  if (roll < rule.tall + rule.grass + rule.fern) return { species: 'fern', tall: false };
+  if (roll < rule.tall + rule.grass + rule.fern + rule.flowers) {
+    const flower = pickFlower(rule.mix, hash2(seed, wx, wz, 0x3c6ef372) / 0x100000000);
+    return flower ? { species: flower, tall: false } : null;
+  }
+  return null;
+}
 
 export function treeForColumn(seed: number, wx: number, wz: number, biomeName: string): TreePlacement | null {
   const biome = biomeName.toLowerCase();

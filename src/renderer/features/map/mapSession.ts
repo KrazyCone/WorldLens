@@ -66,6 +66,7 @@ export function mapSessionFor(provider: WorldProvider): MapSession {
   current?.chunks?.dispose();
 
   const tiles = new TileManager(
+    { version: provider.version, seed: provider.seed, biomeNames: provider.biomeNames },
     () => undefined,
     () => undefined,
   );

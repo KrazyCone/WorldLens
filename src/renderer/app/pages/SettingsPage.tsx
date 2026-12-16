@@ -158,16 +158,9 @@ export function SettingsPage(_props: PageProps) {
 
           <Panel title="Map">
             <div className="grid" style={{ gap: 12 }}>
-              <Field label="Map style">
-                <Segmented
-                  value={settings.mapStyle}
-                  onChange={(mapStyle) => patch({ mapStyle })}
-                  options={[
-                    { value: 'minecraft', label: 'Minecraft' },
-                    { value: 'terrain', label: 'Shaded terrain' },
-                  ]}
-                />
-              </Field>
+              <div className="hint">
+                The map uses crisp biome colours per sample, with darker water by depth.
+              </div>
               <Slider
                 label="Tile size"
                 value={settings.mapTileSize}
@@ -191,24 +184,25 @@ export function SettingsPage(_props: PageProps) {
                   When you zoom the world map in to block detail, WorldLens opens the 3D viewer at the same spot, like
                   walking into the world. Turn this off to stay on the 2D map at every zoom level.
                 </div>
+                <Toggle
+                  checked={settings.autoSwitchTo2D}
+                  onChange={(autoSwitchTo2D) => patch({ autoSwitchTo2D })}
+                  label="Drop back to the map high up"
+                />
+                <div className="hint">
+                  Above Y 300 the 3D view opens the world map at the same spot and a wide zoom. Turn this off to stay in
+                  3D at any height.
+                </div>
               </div>
             </div>
           </Panel>
 
-          <Panel title="Block textures" actions={<Badge tone="accent">{settings.textureStyle === 'minecraft' ? 'Minecraft-like' : 'WorldLens'}</Badge>}>
+          <Panel title="Block textures" actions={<Badge tone="accent">From Minecraft</Badge>}>
             <div className="grid" style={{ gap: 10 }}>
-              <Segmented
-                value={settings.textureStyle}
-                onChange={(textureStyle) => patch({ textureStyle })}
-                options={[
-                  { value: 'minecraft', label: 'Minecraft-like' },
-                  { value: 'worldlens', label: 'WorldLens original' },
-                ]}
-              />
               <div className="hint">
-                Minecraft-like uses a pixel-art texture pack that ships inside WorldLens, so it works without a
-                Minecraft installation. It is Pixel Perfection Fidelity by SourAlien, based on Pixel Perfection by
-                XSSheep (CC BY 4.0). WorldLens original is the first flat texture set.
+                The 3D viewer reads the real block textures of the open world's version from your own Minecraft
+                installation (the client jar, then the launcher asset index). WorldLens ships no texture pack. If no
+                Minecraft installation is found, a preview set is drawn from code.
               </div>
             </div>
           </Panel>
@@ -321,7 +315,7 @@ export function SettingsPage(_props: PageProps) {
                 <Button variant="primary" icon="download" onClick={() => void api.downloadUpdate()}>Download {update.version}</Button>
               )}
               {update.state === 'downloading' && <div className="progress"><div style={{ width: `${(update.percent ?? 0) * 100}%` }} /></div>}
-              {update.state === 'ready' && <Button variant="primary" icon="check" onClick={() => void api.installUpdate()}>Restart and install</Button>}
+              {update.state === 'ready' && <Button variant="primary" icon="check" onClick={() => void api.installUpdate()}>{update.manual ? 'Open installer' : 'Restart and install'}</Button>}
               <Button icon="refresh" onClick={() => void checkUpdates()} loading={checking}>Check for updates</Button>
             </div>
           </Panel>

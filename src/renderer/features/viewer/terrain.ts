@@ -8,10 +8,12 @@ import {
   blockDef,
   blockIdForName,
   FACE_SHADE,
+  isPlantBlock,
   isWaterBlock,
   tintForBlock,
 } from './blocks';
-import { emitTree, geodeAt, mineshaftAt, seedToNumber, treeForColumn } from './features';
+import { emitTree, geodeAt, mineshaftAt, plantForColumn, seedToNumber, treeForColumn } from './features';
+import { oreVeinsForChunk, structurePreview } from './generatedFeatures';
 import type { TextureUv, ViewerAtlas } from './textures';
 
 export const WATER_SURFACE_Y = SEA_LEVEL;
@@ -41,12 +43,16 @@ export interface ChunkGeometry {
 
 export interface BuildOptions {
   caves?: boolean;
+  /** Predicted ore veins in generated terrain. Imported data is unchanged. */
+  ores?: boolean;
   /** Seed string used for trees, geodes and mineshafts in generated worlds. */
   seed?: string;
   atlas?: ViewerAtlas | null;
   trees?: boolean;
   geodes?: StructureMarker[];
   mineshafts?: StructureMarker[];
+  /** Predicted structure shapes at real structure positions. */
+  structures?: StructureMarker[];
 }
 
 type Dir = 'top' | 'bottom' | 'east' | 'west' | 'south' | 'north';
@@ -100,6 +106,30 @@ class GeometryBuilder {
     push(d, uvOrder[3]);
     push(c, uvOrder[2]);
     this.count += 2;
+  }
+
+  /** Two crossed planes inside one block, visible from both sides. */
+  cross(
+    x: number,
+    y: number,
+    z: number,
+    color: [number, number, number],
+    uv: TextureUv | null,
+  ) {
+    const inset = 0.15;
+    const normal: [number, number, number] = [0, 1, 0];
+    const a: [number, number, number] = [x + inset, y, z + inset];
+    const b: [number, number, number] = [x + 1 - inset, y, z + 1 - inset];
+    const c: [number, number, number] = [x + 1 - inset, y + 1, z + 1 - inset];
+    const d: [number, number, number] = [x + inset, y + 1, z + inset];
+    const e: [number, number, number] = [x + 1 - inset, y, z + inset];
+    const f: [number, number, number] = [x + inset, y, z + 1 - inset];
+    const g: [number, number, number] = [x + inset, y + 1, z + 1 - inset];
+    const h: [number, number, number] = [x + 1 - inset, y + 1, z + inset];
+    this.quad([a, b, c, d], normal, color, uv);
+    this.quad([b, a, d, c], normal, color, uv);
+    this.quad([e, f, g, h], normal, color, uv);
+    this.quad([f, e, h, g], normal, color, uv);
   }
 
   build(): GeometryData | null {
@@ -197,8 +227,35 @@ const FACE_NORMAL: Record<Dir, [number, number, number]> = {
   north: [0, 0, -1],
 };
 
-function faceTexture(id: number, dir: Dir): string {
+function stateProperties(state: string): Record<string, string> {
+  const start = state.indexOf('[');
+  if (start < 0 || !state.endsWith(']')) return {};
+  const props: Record<string, string> = {};
+  for (const pair of state.slice(start + 1, -1).split(',')) {
+    const [key, value] = pair.split('=');
+    if (key && value) props[key] = value;
+  }
+  return props;
+}
+
+function boxFacePoints(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, dir: Dir): [number, number, number][] {
+  switch (dir) {
+    case 'top': return [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]];
+    case 'bottom': return [[x0, y0, z0], [x0, y0, z1], [x1, y0, z1], [x1, y0, z0]];
+    case 'east': return [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]];
+    case 'west': return [[x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1]];
+    case 'south': return [[x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1]];
+    case 'north': return [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]];
+  }
+}
+
+function faceTexture(id: number, dir: Dir, state = ''): string {
   const def = blockDef(id);
+  const props = state ? stateProperties(state) : {};
+  if (props.axis && /_log$|_wood$|_stem$|_hyphae$|basalt|pillar/.test(def.name)) {
+    if (props.axis === 'x') return dir === 'east' || dir === 'west' ? def.textures.top : def.textures.side;
+    if (props.axis === 'z') return dir === 'south' || dir === 'north' ? def.textures.top : def.textures.side;
+  }
   if (dir === 'top') return def.textures.top;
   if (dir === 'bottom') return def.textures.bottom;
   return def.textures.side;
@@ -319,6 +376,7 @@ export function buildChunkGeometry(
   const imported = Boolean(chunk.palette?.length && chunk.indices?.length);
 
   const paletteIds = new Uint8Array(imported ? chunk.palette!.length : 0);
+  const stateIndices = imported ? new Uint16Array(256 * height) : null;
   if (imported) {
     chunk.palette!.forEach((name, index) => {
       paletteIds[index] = blockIdForName(name);
@@ -343,6 +401,7 @@ export function buildChunkGeometry(
           const paletteIndex = chunk.indices![base + y];
           const id = paletteIds[paletteIndex] ?? 0;
           voxels[base + y] = id;
+          stateIndices![base + y] = paletteIndex;
           if (id !== 0) columnTop[column] = minY + y + 1;
         }
       }
@@ -389,6 +448,36 @@ export function buildChunkGeometry(
     if (id !== 0) columnTop[lx * 16 + lz] = Math.max(columnTop[lx * 16 + lz], wy + 1);
   };
 
+  const seedNumber = seedToNumber(options.seed);
+  // ---- Predicted ore veins -------------------------------------------
+  // Seed chunks have no saved block data. Put deterministic veins into stone
+  // and deepslate so the underground reads like a Minecraft world. Verified
+  // and imported chunks never take this path.
+  if (!imported && dimension === 'overworld' && options.ores !== false) {
+    for (const ore of oreVeinsForChunk(seedNumber, chunk.cx, chunk.cz, minY, height)) {
+      const lx = ore.x - originX;
+      const lz = ore.z - originZ;
+      const ly = ore.y - minY;
+      if (lx < 0 || lx > 15 || lz < 0 || lz > 15 || ly < 0 || ly >= height) continue;
+      const offset = (lx * 16 + lz) * height + ly;
+      const current = voxels[offset];
+      if (current === BLOCK.STONE || current === BLOCK.DEEPSLATE) voxels[offset] = ore.id;
+    }
+  }
+
+  if (!imported && options.structures?.length) {
+    for (const structure of options.structures) {
+      if (Math.abs(structure.x - (originX + 8)) > 48 || Math.abs(structure.z - (originZ + 8)) > 48) continue;
+      for (const block of structurePreview(structure)) {
+        const lx = block.x - originX;
+        const lz = block.z - originZ;
+        const ly = block.y - minY;
+        if (lx < 0 || lx > 15 || lz < 0 || lz > 15 || ly < 0 || ly >= height) continue;
+        voxels[(lx * 16 + lz) * height + ly] = block.id;
+      }
+    }
+  }
+
   const columnInfo = (wx: number, wz: number): { surface: number; biome: string; kind: SurfaceKind } | null => {
     const cx = Math.floor(wx / 16);
     const cz = Math.floor(wz / 16);
@@ -404,7 +493,6 @@ export function buildChunkGeometry(
 
   // ---- Trees --------------------------------------------------------
   if (!imported && dimension === 'overworld' && options.trees !== false) {
-    const seedNumber = seedToNumber(options.seed);
     for (let wx = originX - 2; wx < originX + 18; wx++) {
       for (let wz = originZ - 2; wz < originZ + 18; wz++) {
         const info = columnInfo(wx, wz);
@@ -412,7 +500,7 @@ export function buildChunkGeometry(
         if (info.kind !== 'grass' && info.kind !== 'moss' && info.kind !== 'snow') continue;
         const placement = treeForColumn(seedNumber, wx, wz, info.biome);
         if (!placement) continue;
-        emitTree(placement, wx, info.surface, wz, options.seed, setVoxel);
+        emitTree(placement, wx, info.surface - 1, wz, options.seed, setVoxel);
       }
     }
   }
@@ -426,6 +514,34 @@ export function buildChunkGeometry(
       if (geode.key !== 'geode') continue;
       if (Math.abs(geode.x - centreX) > 20 || Math.abs(geode.z - centreZ) > 20) continue;
       geodeAt(geode, options.seed, setVoxel);
+    }
+  }
+
+  // ---- Ground cover ---------------------------------------------------
+  if (!imported && dimension === 'overworld') {
+    for (let wx = originX; wx < originX + 16; wx++) {
+      for (let wz = originZ; wz < originZ + 16; wz++) {
+        const info = columnInfo(wx, wz);
+        if (!info || info.surface < SEA_LEVEL) continue;
+        if (info.kind !== 'grass' && info.kind !== 'moss') continue;
+        const plant = plantForColumn(seedNumber, wx, wz, info.biome);
+        if (!plant) continue;
+        const lx = wx - originX;
+        const lz = wz - originZ;
+        const column = lx * 16 + lz;
+        const base = column * height;
+        const y0 = info.surface - minY;
+        if (y0 < 0 || y0 >= height || voxels[base + y0] !== 0) continue;
+        if (plant.tall) {
+          if (y0 + 1 >= height || voxels[base + y0 + 1] !== 0) continue;
+          setVoxel(wx, info.surface, wz, BLOCK.TALL_GRASS, false);
+          setVoxel(wx, info.surface + 1, wz, BLOCK.TALL_GRASS_TOP, false);
+        } else {
+          const id = BLOCK[plant.species.toUpperCase()];
+          if (id == null) continue;
+          setVoxel(wx, info.surface, wz, id, false);
+        }
+      }
     }
   }
 
@@ -454,7 +570,7 @@ export function buildChunkGeometry(
       const index = wy - minY;
       if (index < 0 || index >= height) return OPAQUE;
       const id = voxels[(lx * 16 + lz) * height + index];
-      if (id === 0) return AIR;
+      if (id === 0 || isPlantBlock(id)) return AIR;
       return isWaterBlock(id) ? WATER : OPAQUE;
     }
 
@@ -494,6 +610,30 @@ export function buildChunkGeometry(
     return uv;
   };
 
+  const emitBox = (
+    id: number,
+    state: string,
+    biomeName: string,
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+  ) => {
+    for (const dir of DIRECTIONS) {
+      const face = dir === 'top' ? 'top' : dir === 'bottom' ? 'bottom' : 'side';
+      const color = faceColor(id, face, shadeFor(dir), atlas, biomeName);
+      solids.quad(
+        boxFacePoints(x0, y0, z0, x1, y1, z1, dir),
+        FACE_NORMAL[dir],
+        color,
+        uvFor(faceTexture(id, dir, state)),
+        face === 'side',
+      );
+    }
+  };
+
   for (let x = 0; x < 16; x++) {
     for (let z = 0; z < 16; z++) {
       const column = x * 16 + z;
@@ -502,7 +642,34 @@ export function buildChunkGeometry(
       for (let wy = minY; wy < limit; wy++) {
         const id = voxels[column * height + (wy - minY)];
         if (id === 0) continue;
+        if (isPlantBlock(id)) {
+          const textureName = blockDef(id).textures.top;
+          const color = faceColor(id, 'top', 1, atlas, biomeName);
+          solids.cross(x, wy, z, color, uvFor(textureName));
+          continue;
+        }
+        const state = imported && stateIndices ? chunk.palette?.[stateIndices[column * height + (wy - minY)]] ?? '' : '';
+        const props = state ? stateProperties(state) : {};
         const water = isWaterBlock(id);
+        if (!water && (state.includes('_stairs') || state.includes('_slab'))) {
+          const lower = props.half !== 'top';
+          if (state.includes('_slab') && props.type !== 'double') {
+            emitBox(id, state, biomeName, x, wy + (props.type === 'top' ? 0.5 : 0), z, x + 1, wy + (props.type === 'top' ? 1 : 0.5), z + 1);
+          } else if (state.includes('_slab')) {
+            emitBox(id, state, biomeName, x, wy, z, x + 1, wy + 1, z + 1);
+          } else {
+            const facing = props.facing ?? 'north';
+            if (lower) emitBox(id, state, biomeName, x, wy, z, x + 1, wy + 0.5, z + 1);
+            else emitBox(id, state, biomeName, x, wy + 0.5, z, x + 1, wy + 1, z + 1);
+            const stepLow = lower ? wy + 0.5 : wy;
+            const stepHigh = lower ? wy + 1 : wy + 0.5;
+            if (facing === 'north') emitBox(id, state, biomeName, x, stepLow, z, x + 1, stepHigh, z + 0.5);
+            else if (facing === 'south') emitBox(id, state, biomeName, x, stepLow, z + 0.5, x + 1, stepHigh, z + 1);
+            else if (facing === 'west') emitBox(id, state, biomeName, x, stepLow, z, x + 0.5, stepHigh, z + 1);
+            else emitBox(id, state, biomeName, x + 0.5, stepLow, z, x + 1, stepHigh, z + 1);
+          }
+          continue;
+        }
         const target = water ? liquids : solids;
         for (const dir of DIRECTIONS) {
           const nx = x + (dir === 'east' ? 1 : dir === 'west' ? -1 : 0);
@@ -514,7 +681,7 @@ export function buildChunkGeometry(
           if (!expose && !worldFloor) continue;
 
           const face = dir === 'top' ? 'top' : dir === 'bottom' ? 'bottom' : 'side';
-          const textureName = faceTexture(id, dir);
+          const textureName = faceTexture(id, dir, state);
           const color = faceColor(id, face, shadeFor(dir), atlas, biomeName);
           target.quad(
             faceVertices(x, wy, z, dir),

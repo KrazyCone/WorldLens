@@ -30,34 +30,12 @@ const EMPTY_STATUS: LiveStatus = {
   players: [],
 };
 
-/**
- * The live view is on hold until the companion mod ships. The bridge, the
- * discovery code and the full page below are kept so the work is not lost.
- */
-export function LivePage(_props: PageProps) {
-  return (
-    <div className="page">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Live Minecraft</h1>
-          <p className="page-desc">Connect a running Minecraft game to WorldLens.</p>
-        </div>
-      </div>
-      <div className="panel">
-        <div className="panel-body" style={{ padding: '36px 24px', textAlign: 'center' }}>
-          <Icon name="plug" size={28} style={{ opacity: 0.5 }} />
-          <h2 style={{ margin: '12px 0 6px', fontSize: 18 }}>Coming soon</h2>
-          <p className="hint" style={{ maxWidth: 460, margin: '0 auto' }}>
-            The live connection is not ready to use yet. Nothing on this page is needed for the rest of the app, so map,
-            viewer and printing work as usual.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
+/** The live view talks to the companion mod through the local bridge. */
+export function LivePage(props: PageProps) {
+  return <LivePageFull {...props} />;
 }
 
-/** Full live view, kept for when the companion mod is published. */
+/** Full live view. */
 export function LivePageFull(_props: PageProps) {
   const world = useApp((state) => state.world);
   const toast = useApp((state) => state.toast);

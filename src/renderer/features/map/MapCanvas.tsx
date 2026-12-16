@@ -3,7 +3,8 @@ import type { Dimension, ImportedChunkSummary, LivePlayer, StructureMarker, Wayp
 import { STRUCTURES } from '../../../shared/structures';
 import type { WorldProvider } from '../../world/provider';
 import { useApp } from '../../state/store';
-import { TILE_BLOCKS, type ChunkBitmapStore, type TileManager, type TileStyle } from './tiles';
+import { MAP_TILE, mapLevels, type ChunkBitmapStore, type TileManager } from './tiles';
+import { mapAlpha } from './mapPalette';
 import {
   cameraFor,
   cachedOres,
@@ -34,19 +35,21 @@ export interface MapViewport {
 }
 
 export interface MapCanvasHandle {
-  centerOn: (x: number, z: number, scale?: number) => void;
+  /** Pan to a point; the move eases unless `instant` is true. */
+  centerOn: (x: number, z: number, scale?: number, instant?: boolean) => void;
   zoomBy: (factor: number) => void;
   getViewport: () => MapViewport;
   getCursor: () => { x: number; z: number };
   /** Throw away the cached structure scan and search this area again. */
   rescanStructures: () => void;
+  /** The map is about to open 3D at block detail: reopen at a wide zoom next time. */
+  prepareHandoff: () => void;
 }
 
 interface Props {
   provider: WorldProvider;
   dimension: Dimension;
   layers: Record<string, boolean>;
-  mapStyle: 'minecraft' | 'terrain';
   waypoints: Waypoint[];
   players: LivePlayer[];
   selectedStructure: StructureMarker | null;
@@ -90,7 +93,6 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     provider,
     dimension,
     layers,
-    mapStyle,
     waypoints,
     players,
     selectedStructure,
@@ -112,6 +114,14 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     z: provider.spawn?.z ?? 0,
     scale: 4,
   });
+  // Smooth camera: `goal` is where the camera is heading. Wheel zoom and
+  // centerOn set the goal; the frame loop eases the camera toward it, so the
+  // map glides instead of jumping between zoom steps.
+  const goal = useRef({ x: camera.current.x, z: camera.current.z, scale: camera.current.scale });
+  const animating = useRef(false);
+  const handoffReturn = useRef(false);
+  const lastViewportEmit = useRef(0);
+  const lastFrameTime = useRef(0);
   const sessionRef = useRef<MapSession | null>(null);
   const structureVisibility = useApp((state) => state.settings.structureVisibility.map);
   const visibilityRef = useRef(structureVisibility);
@@ -164,13 +174,6 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     },
     [onLoadingChange],
   );
-
-  const tileStyle = useCallback((): TileStyle => ({
-    dimension,
-    style: mapStyle,
-    showBiomes: layers.biomes !== false,
-    showHeight: layers.heightshade !== false,
-  }), [dimension, mapStyle, layers.biomes, layers.heightshade]);
 
   const clampCenter = useCallback((x: number, z: number) => {
     const bounds = provider.bounds?.() ?? null;
@@ -394,6 +397,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     };
   }, []);
 
+  /** The same conversion for the goal camera, so a wheel zoom anchors on the pointer. */
+  const goalScreenToWorld = useCallback((gx: number, gz: number, gscale: number, x: number, y: number) => ({
+    x: gx + (x - size.current.width / 2) * gscale,
+    z: gz + (y - size.current.height / 2) * gscale,
+  }), []);
+
   useEffect(() => {
     onViewportRef.current({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
   }, []);
@@ -414,10 +423,19 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       session.chunks.onError = (message) => onError(message);
     }
     camera.current = cameraFor(session, dimension, provider.spawn);
+    goal.current = { ...camera.current };
+    animating.current = false;
+    handoffReturn.current = false;
     onViewportRef.current({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
     requestDraw();
     return () => {
-      saveCamera(session, dimension, camera.current);
+      // After a zoom-in hand-off, store a wide zoom so the map does not come
+      // back at block detail (which was the start of the instant re-switch).
+      saveCamera(
+        session,
+        dimension,
+        handoffReturn.current ? { ...camera.current, scale: Math.max(camera.current.scale, 4) } : camera.current,
+      );
       session.tiles.onTile = () => undefined;
       session.tiles.onError = () => undefined;
       if (session.chunks) {
@@ -677,40 +695,85 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     const halfH = (height / 2) * scale;
 
     if (provider.kind === 'seed' && tileManager.current) {
-      const style = tileStyle();
-      const tx0 = Math.floor((cx - halfW) / TILE_BLOCKS);
-      const tx1 = Math.floor((cx + halfW) / TILE_BLOCKS);
-      const tz0 = Math.floor((cz - halfH) / TILE_BLOCKS);
-      const tz1 = Math.floor((cz + halfH) / TILE_BLOCKS);
-      const missing: { tx: number; tz: number; distance: number }[] = [];
-      for (let tx = tx0; tx <= tx1; tx++) {
-        for (let tz = tz0; tz <= tz1; tz++) {
-          const bitmap = tileManager.current.get(tx, tz, style);
-          const x0 = (tx * TILE_BLOCKS - cx) / scale + width / 2;
-          const z0 = (tz * TILE_BLOCKS - cz) / scale + height / 2;
-          const span = TILE_BLOCKS / scale;
+      // 2D map drawing: 64 x 64 tiles at the view's blocks-per-pixel level,
+      // crisp pixels, flat biome colours. A missing
+      // tile shows its finest ready coarser ancestor cropped to the area,
+      // then any finer tiles already cached from a closer zoom, coarser first.
+      const manager = tileManager.current;
+      const levels = mapLevels(scale, manager.maxBpp, width, height);
+      const bpp = levels[levels.length - 1];
+      const spanBlocks = MAP_TILE * bpp;
+      const pad = 0.6;
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = mapAlpha(bpp);
+      const tx0 = Math.floor((cx - halfW) / spanBlocks);
+      const tx1 = Math.floor((cx + halfW) / spanBlocks);
+      const tz0 = Math.floor((cz - halfH) / spanBlocks);
+      const tz1 = Math.floor((cz + halfH) / spanBlocks);
+      const missing = new Map<string, { covered: boolean; counts: Map<number, number> }>();
+      for (let tz = tz0; tz <= tz1; tz++) {
+        for (let tx = tx0; tx <= tx1; tx++) {
+          const bitmap = manager.get(tx, tz, { dimension, bpp });
+          const x0 = (tx * spanBlocks - cx) / scale + width / 2;
+          const z0 = (tz * spanBlocks - cz) / scale + height / 2;
+          const span = spanBlocks / scale;
           if (bitmap) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(bitmap, x0, z0, span + 0.5, span + 0.5);
-          } else {
-            missing.push({ tx, tz, distance: Math.hypot(tx * TILE_BLOCKS - cx, tz * TILE_BLOCKS - cz) });
-            if (span > 8) {
-              ctx.fillStyle = dark ? '#131820' : '#e7edf3';
-              ctx.fillRect(x0, z0, span + 0.5, span + 0.5);
-            }
+            ctx.drawImage(bitmap, x0, z0, span + pad, span + pad);
+            continue;
+          }
+          const m = { covered: false, counts: new Map<number, number>() };
+          missing.set(`${tx},${tz}`, m);
+          for (let pb = bpp * 4; pb <= manager.maxBpp; pb *= 4) {
+            const pspan = MAP_TILE * pb;
+            const ptx = Math.floor((tx * spanBlocks) / pspan);
+            const ptz = Math.floor((tz * spanBlocks) / pspan);
+            const parent = manager.get(ptx, ptz, { dimension, bpp: pb });
+            if (!parent) continue;
+            ctx.drawImage(
+              parent,
+              (tx * spanBlocks - ptx * pspan) / pb,
+              (tz * spanBlocks - ptz * pspan) / pb,
+              spanBlocks / pb,
+              spanBlocks / pb,
+              x0,
+              z0,
+              span + pad,
+              span + pad,
+            );
+            m.covered = true;
+            break;
           }
         }
       }
-      if (missing.length) {
-        missing.sort((a, b) => a.distance - b.distance);
-        const budget = missing.length > 60 ? 10 : 40;
-        for (let i = 0; i < Math.min(budget, missing.length); i++) {
-          tileManager.current.request(missing[i].tx, missing[i].tz, style);
+      if (missing.size) {
+        const finer: { tb: number; tx: number; tz: number; bitmap: ImageBitmap }[] = [];
+        for (const tile of manager.tilesFor(dimension)) {
+          const tb = tile.bpp;
+          if (tb >= bpp || tb * 16 < bpp) continue;
+          const ratio = bpp / tb;
+          if (!Number.isInteger(ratio)) continue;
+          const m = missing.get(`${Math.floor(tile.tx / ratio)},${Math.floor(tile.tz / ratio)}`);
+          if (!m) continue;
+          finer.push({ tb, tx: tile.tx, tz: tile.tz, bitmap: tile.bitmap });
+          const count = (m.counts.get(tb) ?? 0) + 1;
+          m.counts.set(tb, count);
+          if (count === ratio * ratio) m.covered = true;
         }
-        setLoading(true);
-      } else if (missing.length === 0) {
-        setLoading(false);
+        finer.sort((a, b) => b.tb - a.tb);
+        for (const tile of finer) {
+          const ts = MAP_TILE * tile.tb;
+          ctx.drawImage(
+            tile.bitmap,
+            (tile.tx * ts - cx) / scale + width / 2,
+            (tile.tz * ts - cz) / scale + height / 2,
+            ts / scale + pad,
+            ts / scale + pad,
+          );
+        }
       }
+      ctx.globalAlpha = 1;
+      manager.schedule({ dimension, centerX: cx, centerZ: cz, width, height, scale });
+      setLoading(missing.size > 0);
     } else if (chunkStore.current) {
       const store = chunkStore.current;
       const bounds = provider.bounds?.() ?? null;
@@ -732,7 +795,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
             const x0 = (chunkX * 16 - cx) / scale + width / 2;
             const z0 = (chunkZ * 16 - cz) / scale + height / 2;
             const span = 16 / scale;
-            ctx.imageSmoothingEnabled = false;
+            // Imported saves are one pixel per block: stay crisp when blocks
+            // are large on screen, blend smoothly when zoomed far out.
+            ctx.imageSmoothingEnabled = span <= 4;
+            ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(bitmap, x0, z0, Math.max(span, 0.6), Math.max(span, 0.6));
           }
         }
@@ -979,12 +1045,42 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       ctx.lineWidth = 1.5;
       ctx.strokeRect(p.x, p.y, 16 / scale, 16 / scale);
     }
-  }, [layers, setLoading, provider, selectedStructure, dimension, tileStyle, waypoints, players, worldToScreen]);
+  }, [layers, setLoading, provider, selectedStructure, dimension, waypoints, players, worldToScreen]);
 
   useEffect(() => {
     let running = true;
-    const loop = () => {
+    const loop = (now: number) => {
       if (!running) return;
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastFrameTime.current) / 1000));
+      lastFrameTime.current = now;
+      if (animating.current) {
+        const g = goal.current;
+        const c = camera.current;
+        const k = 1 - Math.exp(-dt * 12);
+        c.scale = Math.exp(Math.log(c.scale) + (Math.log(g.scale) - Math.log(c.scale)) * k);
+        c.x += (g.x - c.x) * k;
+        c.z += (g.z - c.z) * k;
+        const tolerance = Math.max(0.02, g.scale * 0.01);
+        const done =
+          Math.abs(c.x - g.x) < tolerance &&
+          Math.abs(c.z - g.z) < tolerance &&
+          Math.abs(c.scale - g.scale) < g.scale * 0.004;
+        if (done) {
+          c.x = g.x;
+          c.z = g.z;
+          c.scale = g.scale;
+          animating.current = false;
+        }
+        dirty.current = true;
+        // Viewport updates during the glide keep the HUD, the hand-off check
+        // and the cached camera in step without a React render every frame.
+        if (done || now - lastViewportEmit.current > 90) {
+          lastViewportEmit.current = now;
+          onViewportRef.current({ centerX: c.x, centerZ: c.z, scale: c.scale });
+          const session = sessionRef.current;
+          if (session && done) saveCamera(session, dimension, c);
+        }
+      }
       if (dirty.current) {
         dirty.current = false;
         draw();
@@ -996,11 +1092,11 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       running = false;
       cancelAnimationFrame(frame.current);
     };
-  }, [draw]);
+  }, [dimension, draw]);
 
   useEffect(() => {
     requestDraw();
-  }, [layers, dimension, mapStyle, waypoints, players, selectedStructure, requestDraw]);
+  }, [layers, dimension, waypoints, players, selectedStructure, requestDraw]);
 
   // Interactions --------------------------------------------------------
   const commitViewport = useCallback(() => {
@@ -1068,6 +1164,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     const next = clampCenter(camera.current.x - dx * camera.current.scale, camera.current.z - dy * camera.current.scale);
     camera.current.x = next.x;
     camera.current.z = next.z;
+    goal.current.x = next.x;
+    goal.current.z = next.z;
+    goal.current.scale = camera.current.scale;
+    animating.current = false;
     requestDraw();
   };
 
@@ -1110,15 +1210,17 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
     const rect = event.currentTarget.getBoundingClientRect();
     const sx = event.clientX - rect.left;
     const sy = event.clientY - rect.top;
-    const before = screenToWorld(sx, sy);
+    // Anchor the zoom on the pointer in the goal camera, then let the frame
+    // loop ease toward it. Repeated wheel ticks accumulate in the goal, so a
+    // fast scroll does not wait for each step to finish.
+    const g = goal.current;
+    const before = goalScreenToWorld(g.x, g.z, g.scale, sx, sy);
     const factor = event.deltaY < 0 ? 1 / 1.25 : 1.25;
-    camera.current.scale = clampScale(camera.current.scale * factor);
-    const after = screenToWorld(sx, sy);
-    camera.current.x += before.x - after.x;
-    camera.current.z += before.z - after.z;
-    const clamped = clampCenter(camera.current.x, camera.current.z);
-    camera.current.x = clamped.x;
-    camera.current.z = clamped.z;
+    const nextScale = clampScale(g.scale * factor);
+    const after = goalScreenToWorld(g.x, g.z, nextScale, sx, sy);
+    const next = clampCenter(g.x + before.x - after.x, g.z + before.z - after.z);
+    goal.current = { x: next.x, z: next.z, scale: nextScale };
+    animating.current = true;
     requestDraw();
     commitViewport();
   };
@@ -1160,6 +1262,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       const clamped = clampCenter(camera.current.x, camera.current.z);
       camera.current.x = clamped.x;
       camera.current.z = clamped.z;
+      goal.current = { x: clamped.x, z: clamped.z, scale: camera.current.scale };
+      animating.current = false;
       requestDraw();
       commitViewport();
     };
@@ -1174,18 +1278,28 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
   useImperativeHandle(
     ref,
     () => ({
-      centerOn(x: number, z: number, scale?: number) {
+      centerOn(x: number, z: number, scale?: number, instant = false) {
         const clamped = clampCenter(x, z);
-        camera.current.x = clamped.x;
-        camera.current.z = clamped.z;
-        if (scale) camera.current.scale = clampScale(scale);
+        const nextScale = scale ? clampScale(scale) : goal.current.scale;
         crosshair.current = { x: Math.round(x), z: Math.round(z), until: Date.now() + 2500 };
+        if (instant) {
+          camera.current.x = clamped.x;
+          camera.current.z = clamped.z;
+          camera.current.scale = nextScale;
+          goal.current = { x: clamped.x, z: clamped.z, scale: nextScale };
+          animating.current = false;
+          onViewportRef.current({ centerX: camera.current.x, centerZ: camera.current.z, scale: camera.current.scale });
+        } else {
+          goal.current = { x: clamped.x, z: clamped.z, scale: nextScale };
+          animating.current = true;
+        }
         requestDraw();
         commitViewport();
         setTimeout(requestDraw, 2600);
       },
       zoomBy(factor: number) {
-        camera.current.scale = clampScale(camera.current.scale * factor);
+        goal.current.scale = clampScale(goal.current.scale * factor);
+        animating.current = true;
         requestDraw();
         commitViewport();
       },
@@ -1198,6 +1312,9 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(p
       rescanStructures() {
         sessionRef.current?.structures.delete(dimension);
         void scanStructures(true);
+      },
+      prepareHandoff() {
+        handoffReturn.current = true;
       },
     }),
     [clampCenter, commitViewport, dimension, requestDraw, scanStructures],

@@ -4,7 +4,7 @@
 
 - Electron 38 for the desktop shell, with `contextIsolation`, `sandbox` and a preload bridge. The renderer is loaded from a privileged `app://` protocol in production so `fetch` works for the WASM engine.
 - React 19 and Vite 7 for the interface. No CSS framework; a small token-based stylesheet in `src/renderer/styles/app.css`.
-- three.js for the 3D viewer, ore cloud and print preview.
+- Raw WebGL2 for the 3D viewer; three.js for the X-ray ore cloud and print preview.
 - cubiomes, compiled to WebAssembly, for Minecraft world generation.
 - A TypeScript Anvil reader in the main process for imported saves.
 - `ws` for the localhost companion bridge, `yauzl` for archive import, `electron-updater` for releases.

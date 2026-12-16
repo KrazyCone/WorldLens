@@ -13,6 +13,10 @@
 | Pre-1.13 numeric block IDs | No. Those saves need a converter first |
 | Bedrock worlds | Not implemented |
 
+Block textures are read from the user's Minecraft installation for the selected version: the client jar first, then the launcher asset index (block PNG files and their `.png.mcmeta`). Legacy texture names (`grass_top`, `log_oak`, `leaves_oak`…) are matched to the modern names WorldLens asks for. With no installation, code-drawn preview tiles are used. Texture animation does not depend on the version: the viewer classifies atlas tiles by texture name (water, lava, foliage), cuts each real frame strip into atlas tiles, uses the `.mcmeta` frame order and `frametime` when present, and steps water and lava frame by frame in the shader. Leaves from old versions (`leaves_oak`) and new versions (`oak_leaves`) both sway.
+
+The 2D seed map uses a 64 × 64 tile pyramid at 4, 16, 64… blocks per pixel with flat biome colours and three darker water depth steps in the Overworld. 1.18+ versions can sample up to 1,048,576 blocks per pixel; legacy layer generators stop at 4096 blocks per pixel and sample each pixel as a single point. The map height grid works in every dimension: Overworld approximate surface, Nether cut heights (a column solid at the cut returns cut + 1, otherwise the map meets the floor below; default cut Y 100), and End island density with columns at or below Y -63 drawn in the dark void colour `[16, 12, 22]`. Pixels sample biomes at `floor(max(h, sea)) >> 2` with sea 63 in the Overworld and -1000 in the Nether and End. Nether and End maps use flat biome colours without water depth steps; Nether versions older than 1.16.1 fall back to a constant height.
+
 Version selection matters. Worldgen changed repeatedly: 1.13 (aquatic), 1.14 (villages), 1.16 (nether), 1.18 (terrain), 1.19 (ancient cities), 1.20 (trail ruins), 1.21 (trial chambers). Choosing the wrong version produces a plausible-looking but wrong map, so pick the version the world was created with.
 
 ## Structures
@@ -25,7 +29,7 @@ Imported worlds list the structure starts saved in their region files. WorldLens
 
 Seed-based ores are generation candidates. Vanilla ore placement has been part of the generator since 1.13, but two things are not simulated: whether a candidate block was replaced by later features, and air-exposure rules. Treat predicted positions as strong candidates, not guarantees.
 
-Imported worlds are scanned block by block, so those hits are exact. Chunks streamed by the companion mod are also exact and replace generated chunks in the viewer and the print page.
+Imported worlds are scanned block by block, so those hits are exact. Chunks streamed by the companion mod are also exact; they are kept for 3D printing, while the current WebGL2 viewer does not draw verified live chunks yet.
 
 ## Modded content
 
@@ -46,8 +50,8 @@ The desktop bridge side is tested by the app's type checks and protocol code. Th
 
 ## Distant terrain
 
-LOD terrain is generated for seed worlds only. It samples the seed's surface at 8- or 16-block cells and does not include caves, trees or structures at distance. Imported saves render only their explored chunks. A server world without a seed cannot use LOD; it keeps the imported or generated world the user opened.
+LOD terrain is generated for seed worlds in all three dimensions. The WebGL2 renderer draws full-detail chunks everywhere and uses 32 × 32 voxel quadtree LOD with six levels (2- to 64-block voxels) past the chunks; the Overworld, Nether and End each use their own density range. Nodes carry biome surface blocks, water, ice and lava, greedy-meshed cliff faces with ambient occlusion and sky light, and deterministic trees at the finest levels in the Overworld. A coverage mask dissolves the LOD under loaded chunks, and nodes fade in and out as detail levels change. Distant terrain has no caves, structures or exact block identities. Imported saves render only their generated or explored chunks and do not use LOD. A server world without a seed cannot use LOD; it keeps the imported or generated world the user opened.
 
 ## Platforms
 
-Windows 10/11 x64, macOS arm64 and x64, and Linux AppImage are packaged by electron-builder. The renderer needs WebGL2 for the 3D viewer and a canvas for the map; without WebGL2 the viewer explains the problem instead of showing a blank canvas. A dedicated software-rendering fallback beyond the browser's SwiftShader is not implemented.
+Windows 10/11 x64, macOS arm64 and x64, and Linux AppImage are packaged by electron-builder. The 3D viewer and the 2D map need WebGL2; without WebGL2 the viewer explains the problem instead of showing a blank canvas. There is no separate Three.js fallback viewer any more.

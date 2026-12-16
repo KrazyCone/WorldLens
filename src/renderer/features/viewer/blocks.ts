@@ -2,6 +2,21 @@ import { blockColor, normalizeBlockName, type Rgb } from '../../world/blocks';
 import { grassTint } from '../../world/materials';
 
 export type TintKind = 'grass' | 'foliage' | null;
+export type PlantSpecies =
+  | 'short_grass'
+  | 'fern'
+  | 'tall_grass'
+  | 'dandelion'
+  | 'poppy'
+  | 'cornflower'
+  | 'oxeye_daisy'
+  | 'azure_bluet'
+  | 'allium'
+  | 'red_tulip'
+  | 'orange_tulip'
+  | 'white_tulip'
+  | 'pink_tulip'
+  | 'lily_of_the_valley';
 export type LiquidKind = 'water' | 'lava' | null;
 
 export interface BlockTextures {
@@ -19,6 +34,8 @@ export interface BlockDef {
   /** Opaque for face culling. Leaves are opaque even though their texture has holes. */
   opaque: boolean;
   liquid: LiquidKind;
+  /** Drawn as a two-plane cross inside its block instead of a cube. */
+  plant: boolean;
 }
 
 type DefSeed = Omit<BlockDef, 'id'>;
@@ -29,7 +46,7 @@ function add(
   key: string,
   name: string,
   textures: string | Partial<BlockTextures>,
-  options: { tint?: TintKind; opaque?: boolean; liquid?: LiquidKind } = {},
+  options: { tint?: TintKind; opaque?: boolean; liquid?: LiquidKind; plant?: boolean } = {},
 ) {
   const sides: BlockTextures =
     typeof textures === 'string'
@@ -42,6 +59,7 @@ function add(
     tint: options.tint ?? null,
     opaque: options.opaque ?? true,
     liquid: options.liquid ?? null,
+    plant: options.plant ?? false,
   });
 }
 
@@ -53,6 +71,7 @@ SEEDS.push({
   tint: null,
   opaque: false,
   liquid: null,
+  plant: false,
 });
 
 add('WATER', 'water', 'water_still', { opaque: false, liquid: 'water' });
@@ -90,6 +109,9 @@ add('BIRCH_PLANKS', 'birch_planks', 'birch_planks');
 add('DARK_OAK_PLANKS', 'dark_oak_planks', 'dark_oak_planks');
 add('GLASS', 'glass', 'glass', { opaque: true });
 add('NETHER_BRICKS', 'nether_bricks', 'nether_bricks');
+add('PRISMARINE', 'prismarine', 'prismarine');
+add('DARK_PRISMARINE', 'dark_prismarine', 'dark_prismarine');
+add('SEA_LANTERN', 'sea_lantern', 'sea_lantern');
 add('SOUL_SAND', 'soul_sand', 'soul_sand');
 add('BASALT', 'basalt', { top: 'basalt_top', side: 'basalt_side', bottom: 'basalt_top' });
 add('BLACKSTONE', 'blackstone', { top: 'blackstone_top', side: 'blackstone', bottom: 'blackstone_top' });
@@ -109,6 +131,27 @@ add('BUDDING_AMETHYST', 'budding_amethyst', 'budding_amethyst');
 add('CALCITE', 'calcite', 'calcite');
 add('SMOOTH_BASALT', 'smooth_basalt', 'smooth_basalt');
 add('CACTUS', 'cactus', { top: 'cactus_top', side: 'cactus_side', bottom: 'cactus_bottom' });
+
+// Decorative ground cover generated on grass and moss surfaces. These use
+// cross geometry, real game textures and the biome grass tint.
+add('SHORT_GRASS', 'short_grass', 'short_grass', { tint: 'grass', opaque: false, plant: true });
+add('FERN', 'fern', 'fern', { tint: 'grass', opaque: false, plant: true });
+add('TALL_GRASS', 'tall_grass', 'tall_grass_bottom', { tint: 'grass', opaque: false, plant: true });
+add('TALL_GRASS_TOP', 'tall_grass_top', 'tall_grass_top', { tint: 'grass', opaque: false, plant: true });
+const FLOWERS = [
+  'dandelion',
+  'poppy',
+  'cornflower',
+  'oxeye_daisy',
+  'azure_bluet',
+  'allium',
+  'red_tulip',
+  'orange_tulip',
+  'white_tulip',
+  'pink_tulip',
+  'lily_of_the_valley',
+] as const;
+for (const flower of FLOWERS) add(flower.toUpperCase(), flower, flower, { opaque: false, plant: true });
 
 const WOODS = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'cherry', 'mangrove'] as const;
 type Wood = (typeof WOODS)[number];
@@ -363,12 +406,12 @@ const NO_BLOCK_NAMES = new Set([
 export function blockIdForName(name: string): number {
   const base = normalizeBlockName(name).toLowerCase();
   if (AIR_NAMES.has(base)) return AIR;
+
+  // Plants, rails and wires from imported saves are dropped so they do not
+  // turn into full blocks; generated seed terrain places its own cross plants.
+  if (NO_BLOCK_NAMES.has(base)) return AIR;
   const direct = NAME_TO_ID.get(base);
   if (direct != null) return direct;
-
-  // Plants, rails and wires are not voxel-shaped enough to render as full
-  // blocks; dropping them keeps caves, mineshafts and builds readable.
-  if (NO_BLOCK_NAMES.has(base)) return AIR;
   if (base.endsWith('_fence') || base.endsWith('_fence_gate') || base.endsWith('_door') || base.endsWith('_trapdoor')) {
     return BLOCK.OAK_PLANKS;
   }
@@ -419,6 +462,10 @@ export function isLiquidBlock(id: number): boolean {
 
 export function isWaterBlock(id: number): boolean {
   return blockDef(id).liquid === 'water';
+}
+
+export function isPlantBlock(id: number): boolean {
+  return blockDef(id).plant;
 }
 
 export function textureForFace(id: number, face: 'top' | 'side' | 'bottom'): string {

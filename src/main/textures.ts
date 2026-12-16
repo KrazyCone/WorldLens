@@ -17,7 +17,11 @@ interface AssetIndex {
 
 const MAX_TEXTURES = 2400;
 const MAX_BYTES = 24 * 1024 * 1024;
-const TEXTURE_KEY = /^minecraft\/textures\/(?:block|blocks)\/([^/]+)\.png$/;
+const MAX_MCMETA_BYTES = 32 * 1024;
+const PNG_KEY = /^minecraft\/textures\/(?:block|blocks)\/([^/]+)\.png$/;
+const MCMETA_KEY = /^minecraft\/textures\/(?:block|blocks)\/([^/]+)\.png\.mcmeta$/;
+const JAR_PNG_KEY = /^assets\/minecraft\/textures\/(?:block|blocks)\/([^/]+)\.png$/;
+const JAR_MCMETA_KEY = /^assets\/minecraft\/textures\/(?:block|blocks)\/([^/]+)\.png\.mcmeta$/;
 
 let cachedRoots: { at: number; roots: AssetRoot[] } | null = null;
 const payloadCache = new Map<string, BlockTexturePayload>();
@@ -87,7 +91,7 @@ async function readJson<T>(file: string): Promise<T | null> {
 function countBlockTextures(index: AssetIndex): number {
   if (!index.objects) return 0;
   let count = 0;
-  for (const key of Object.keys(index.objects)) if (TEXTURE_KEY.test(key)) count++;
+  for (const key of Object.keys(index.objects)) if (PNG_KEY.test(key)) count++;
   return count;
 }
 
@@ -137,28 +141,40 @@ async function readAssetIndex(root: string, version?: string): Promise<{ name: s
   return null;
 }
 
+async function readIndexObject(root: AssetRoot, hash: string | undefined, limit: number): Promise<Buffer | null> {
+  if (!hash || !/^[a-f0-9]{40}$/i.test(hash)) return null;
+  try {
+    const data = await readFile(path.join(root.root, 'objects', hash.slice(0, 2), hash));
+    return data.length > 0 && data.length <= limit ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 async function texturesFromIndex(root: AssetRoot, index: AssetIndex): Promise<BlockTexture[]> {
   const objects = index.objects ?? {};
+  // `.png.mcmeta` files carry the animation frame order and timing.
+  const meta = new Map<string, string>();
+  for (const key of Object.keys(objects)) {
+    const match = MCMETA_KEY.exec(key);
+    if (!match) continue;
+    const data = await readIndexObject(root, objects[key]?.hash, MAX_MCMETA_BYTES);
+    if (data) meta.set(match[1], data.toString('utf8'));
+  }
   const names = Object.keys(objects)
-    .filter((key) => TEXTURE_KEY.test(key))
+    .filter((key) => PNG_KEY.test(key))
     .sort();
   const out: BlockTexture[] = [];
   let total = 0;
   for (const key of names) {
     if (out.length >= MAX_TEXTURES || total >= MAX_BYTES) break;
-    const hash = objects[key]?.hash;
-    if (!hash || !/^[a-f0-9]{40}$/i.test(hash)) continue;
-    const file = path.join(root.root, 'objects', hash.slice(0, 2), hash);
-    try {
-      const data = await readFile(file);
-      if (data.length === 0 || data.length > 2 * 1024 * 1024) continue;
-      total += data.length;
-      const match = TEXTURE_KEY.exec(key);
-      if (!match) continue;
-      out.push({ name: match[1], data: data.toString('base64') });
-    } catch {
-      /* the index can list an object the launcher has not downloaded */
-    }
+    const match = PNG_KEY.exec(key);
+    if (!match) continue;
+    const data = await readIndexObject(root, objects[key]?.hash, 2 * 1024 * 1024);
+    if (!data) continue;
+    total += data.length;
+    const mcmeta = meta.get(match[1]);
+    out.push(mcmeta ? { name: match[1], data: data.toString('base64'), mcmeta } : { name: match[1], data: data.toString('base64') });
   }
   return out;
 }
@@ -170,18 +186,30 @@ function readJarTextures(jarPath: string): Promise<BlockTexture[]> {
         reject(error ?? new Error('Could not open the Minecraft client jar.'));
         return;
       }
-      const out: BlockTexture[] = [];
+      const pngs = new Map<string, string>();
+      const meta = new Map<string, string>();
       let total = 0;
       let finished = false;
       const finish = (failure?: Error) => {
         if (finished) return;
         finished = true;
-        if (failure) reject(failure);
-        else resolve(out);
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        // Read the real `assets/minecraft/textures/block` files from the jar.
+        const out: BlockTexture[] = [];
+        for (const name of Array.from(pngs.keys()).sort()) {
+          const mcmeta = meta.get(name);
+          out.push(mcmeta ? { name, data: pngs.get(name)!, mcmeta } : { name, data: pngs.get(name)! });
+        }
+        resolve(out);
       };
       zip.on('entry', (entry: yauzl.Entry) => {
-        const match = /^assets\/minecraft\/textures\/(?:block|blocks)\/([^/]+)\.png$/.exec(entry.fileName);
-        if (!match || out.length >= MAX_TEXTURES || total >= MAX_BYTES || entry.uncompressedSize > 2 * 1024 * 1024) {
+        const png = JAR_PNG_KEY.exec(entry.fileName);
+        const mcmeta = png ? null : JAR_MCMETA_KEY.exec(entry.fileName);
+        const limit = png ? 2 * 1024 * 1024 : MAX_MCMETA_BYTES;
+        if ((!png && !mcmeta) || pngs.size >= MAX_TEXTURES || total >= MAX_BYTES || entry.uncompressedSize > limit) {
           zip.readEntry();
           return;
         }
@@ -195,8 +223,12 @@ function readJarTextures(jarPath: string): Promise<BlockTexture[]> {
           stream.on('error', () => zip.readEntry());
           stream.on('end', () => {
             const data = Buffer.concat(chunks);
-            total += data.length;
-            out.push({ name: match[1], data: data.toString('base64') });
+            if (png) {
+              total += data.length;
+              pngs.set(png[1], data.toString('base64'));
+            } else if (mcmeta) {
+              meta.set(mcmeta[1], data.toString('utf8'));
+            }
             zip.readEntry();
           });
         });
@@ -240,7 +272,13 @@ async function findJarTextures(version?: string): Promise<BlockTexturePayload | 
   const jars = await versionJars();
   if (!jars.length) return null;
   const wanted = version?.trim().toLowerCase();
-  const matching = wanted ? jars.filter((entry) => entry.version.toLowerCase() === wanted) : [];
+  const entry = (name: string) => name.toLowerCase();
+  const matching = wanted
+    ? jars.filter((candidate) => {
+        const name = entry(candidate.version);
+        return name === wanted || name.endsWith(`-${wanted}`) || name.includes(`-${wanted}-`);
+      })
+    : [];
   const ordered = matching.length ? matching : jars;
   for (const candidate of ordered.slice(0, 3)) {
     try {
@@ -256,12 +294,18 @@ async function findJarTextures(version?: string): Promise<BlockTexturePayload | 
 /**
  * Load vanilla block textures from the user's own Minecraft installation.
  * WorldLens never ships Mojang's assets: they are read from the local game
- * files, the same way the game itself uses them.
+ * files (the client jar first, then the launcher asset index).
  */
 export async function loadBlockTextures(version?: string): Promise<BlockTexturePayload> {
   const key = version?.trim() ?? '';
   const cached = payloadCache.get(key);
   if (cached) return cached;
+
+  const fromJar = await findJarTextures(version);
+  if (fromJar) {
+    payloadCache.set(key, fromJar);
+    return fromJar;
+  }
 
   let best: { root: AssetRoot; name: string; index: AssetIndex; size: number } | null = null;
   for (const root of await assetRoots()) {
@@ -281,12 +325,6 @@ export async function loadBlockTextures(version?: string): Promise<BlockTextureP
       payloadCache.set(key, payload);
       return payload;
     }
-  }
-
-  const fromJar = await findJarTextures(version);
-  if (fromJar) {
-    payloadCache.set(key, fromJar);
-    return fromJar;
   }
 
   const empty: BlockTexturePayload = { source: null, textures: [] };

@@ -26,6 +26,22 @@
   cursor: grabbing;
 }
 
+/* Small marker naming the renderer that is drawing the scene. */
+.viewer-renderer-badge {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 9;
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
 .viewer-look-hint {
   position: absolute;
   left: 50%;

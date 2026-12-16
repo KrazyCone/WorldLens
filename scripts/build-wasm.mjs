@@ -46,7 +46,7 @@ const target = path.join(root, 'engine', 'wl_engine.wasm');
 mkdirSync(path.dirname(target), { recursive: true });
 
 const args = [
-  '--target=wasm32-wasi',
+  '--target=wasm32-wasip1',
   '-std=gnu11',
   '-O3',
   '-fwrapv',

@@ -339,7 +339,7 @@ export function App() {
               <Icon name="download" size={14} />
               {update.state === 'available' && <span>WorldLens {update.version} is available.</span>}
               {update.state === 'downloading' && <span>Downloading update… {Math.round((update.percent ?? 0) * 100)}%</span>}
-              {update.state === 'ready' && <span>Update {update.version} is ready to install.</span>}
+              {update.state === 'ready' && <span>{update.manual ? `WorldLens ${update.version} installer is ready.` : `Update ${update.version} is ready to install.`}</span>}
               <div className="spacer" />
               {update.state === 'available' && (
                 <button className="btn sm primary" onClick={() => void api.downloadUpdate()}>
@@ -348,7 +348,7 @@ export function App() {
               )}
               {update.state === 'ready' && (
                 <button className="btn sm primary" onClick={() => void api.installUpdate()}>
-                  Restart & install
+                  {update.manual ? 'Open installer' : 'Restart & install'}
                 </button>
               )}
             </div>

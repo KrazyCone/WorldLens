@@ -6,6 +6,7 @@ import { api, desktop } from '../../platform';
 import { useApp } from '../../state/store';
 import { activeProvider } from '../../world/provider';
 import { MapCanvas, type HoverInfo, type MapCanvasHandle, type MapViewport } from '../../features/map/MapCanvas';
+import { shouldHandOff, takeMapFocus } from '../../features/map/handoff';
 import { MapInspector } from '../../features/map/MapInspector';
 import { WaypointDialog } from '../../features/map/WaypointDialog';
 import '../../features/map/map.css';
@@ -13,27 +14,16 @@ import type { PageProps } from './types';
 
 const DIM_LABEL: Record<Dimension, string> = { overworld: 'Overworld', nether: 'Nether', end: 'The End' };
 
-/**
- * `scale` is blocks per screen pixel, so the smallest value is the closest
- * zoom. At 1 block per pixel the map has no more detail to show, which is the
- * point where falling into the 3D view is useful.
- */
-const AUTO_3D_SCALE = 1;
-/** The map must zoom back out past this level before it can switch again. */
-const AUTO_3D_REARM_SCALE = 2;
-
 export function MapPage({ navigate }: PageProps) {
   const provider = activeProvider();
   const world = useApp((state) => state.world);
   const layout = useApp((state) => state.layout);
-  const settings = useApp((state) => state.settings);
   const waypoints = useApp((state) => state.waypoints);
   const selectedStructure = useApp((state) => state.selectedStructure);
   const selectStructure = useApp((state) => state.selectStructure);
   const setDimension = useApp((state) => state.setDimension);
   const setCenter = useApp((state) => state.setCenter);
   const patchLayout = useApp((state) => state.patchLayout);
-  const patchSettings = useApp((state) => state.patchSettings);
   const updateWaypoint = useApp((state) => state.updateWaypoint);
   const removeWaypoint = useApp((state) => state.removeWaypoint);
   const toast = useApp((state) => state.toast);
@@ -59,9 +49,6 @@ export function MapPage({ navigate }: PageProps) {
   const widthRef = useRef(layout.rightPanelWidth);
   const [entering3D, setEntering3D] = useState(false);
   const transitionTimer = useRef<number | null>(null);
-  // Armed after the map has been seen at a normal zoom level. This stops the
-  // hand-off from firing on mount, on every redraw, or twice in a row.
-  const auto3DArmed = useRef(false);
 
   useEffect(
     () => () => {
@@ -69,6 +56,17 @@ export function MapPage({ navigate }: PageProps) {
     },
     [],
   );
+
+  // The 3D view sent the user back because the camera went high: open the map
+  // at that spot and at a wide zoom, not at the block zoom that opened 3D.
+  useEffect(() => {
+    const focus = takeMapFocus();
+    if (!focus) return;
+    const frame = requestAnimationFrame(() => {
+      canvasRef.current?.centerOn(focus.x, focus.z, focus.scale, true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   useEffect(() => {
     setPanelWidth(layout.rightPanelWidth);
@@ -120,16 +118,12 @@ export function MapPage({ navigate }: PageProps) {
       setViewport(view);
       setCenter(Math.round(view.centerX), Math.round(view.centerZ));
 
-      // Seedcraft-style hand-off: zooming into block detail opens the 3D view
-      // at the same coordinates. Read the setting directly so this callback
-      // does not change identity when the toggle is flipped.
+      // Map hand-off: zooming into block detail opens the 3D view
+      // at the same coordinates. The guard lives outside React so returning
+      // from the 3D view cannot fire the dive again at the restored zoom.
       const { settings: currentSettings, toast } = useApp.getState();
-      if (!currentSettings.autoSwitchTo3D || view.scale > AUTO_3D_REARM_SCALE) {
-        auto3DArmed.current = true;
-        return;
-      }
-      if (view.scale > AUTO_3D_SCALE || !auto3DArmed.current) return;
-      auto3DArmed.current = false;
+      if (!shouldHandOff(view.scale, currentSettings.autoSwitchTo3D)) return;
+      canvasRef.current?.prepareHandoff();
       if (currentSettings.reduceMotion) {
         navigate('viewer');
         toast('Zoomed in — opening the 3D view. You can turn this off in Settings.', 'info');
@@ -243,7 +237,6 @@ export function MapPage({ navigate }: PageProps) {
   const layers = layout.mapLayers;
   const dimension = world.dimension;
   const hasPlayers = players.length > 0;
-  const style = settings.mapStyle;
   const sourceLabel = provider.kind === 'seed' ? 'Seed prediction' : 'Imported save';
   const dimensionLocked = provider.kind === 'import';
 
@@ -281,7 +274,6 @@ export function MapPage({ navigate }: PageProps) {
           provider={provider}
           dimension={dimension}
           layers={layers}
-          mapStyle={style}
           waypoints={waypoints}
           players={players}
           selectedStructure={selectedStructure}
@@ -318,14 +310,7 @@ export function MapPage({ navigate }: PageProps) {
           <div className="map-card map-controls">
             {dimensionControl}
             {provider.kind === 'seed' ? (
-              <Segmented
-                value={style}
-                onChange={(mapStyle) => patchSettings({ mapStyle })}
-                options={[
-                  { value: 'minecraft', label: 'Minecraft' },
-                  { value: 'terrain', label: 'Terrain' },
-                ]}
-              />
+              <Badge>Biome colours</Badge>
             ) : (
               <Badge>Exact block colours</Badge>
             )}

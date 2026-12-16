@@ -26,6 +26,15 @@
 
 enum { WL_MAX_DIM_STATE = 3 };
 
+/* 2D map height sampling constants. */
+enum {
+    WL_MAP_Y0 = -40,
+    WL_MAP_NY = 42,
+    WL_MAP_STEP_Y = 8,
+    WL_MAP_MINY = -64,
+    WL_NETHER_CUT = 100,
+};
+
 typedef struct {
     int mc;
     uint64_t seed;
@@ -51,6 +60,30 @@ static Generator *dimGenerator(WLGen *w, int dim)
 {
     int i = dimIndex(dim);
     return i < 0 ? NULL : &w->gen[i];
+}
+
+static int wlFloorDiv(int a, int b)
+{
+    int q = a / b;
+    int r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0)))
+        q--;
+    return q;
+}
+
+static TerrainNoise *dimTerrain(WLGen *w, int dim)
+{
+    int idx = dimIndex(dim);
+    if (idx < 0)
+        return NULL;
+    TerrainNoise *tn = &w->terrain[idx];
+    if (!w->terrainReady[idx]) {
+        memset(tn, 0, sizeof(*tn));
+        setupTerrainNoise(tn, w->mc, 0);
+        initTerrainNoise(tn, w->seed, dim);
+        w->terrainReady[idx] = 1;
+    }
+    return tn;
 }
 
 static int verticalRange(int mc, int dim, int *minY, int *cellCount, int *cellHeight)
@@ -192,6 +225,197 @@ WL_API int wl_gen_heights(void *handle, int x, int z, int w, int h, float *out)
         return 0;
     const SurfaceNoise *sn = wl->surfaceReady ? &wl->surface : NULL;
     return mapApproxHeight(out, NULL, &wl->gen[dimIndex(DIM_OVERWORLD)], sn, x, z, w, h) == 0;
+}
+
+/*
+ * Map height column: sample final density from Y -40 to 288 every 8 blocks
+ * and place the surface at the topmost zero crossing. The Nether uses cut
+ * height: a column that is solid at the cut returns cut + 1, otherwise the
+ * floor below the cut.
+ */
+static float netherMapHeight(WLGen *wl, int x, int z, int cut)
+{
+    if (wl->mc < MC_1_16_1)
+        return 127.0f;
+    TerrainNoise *tn = dimTerrain(wl, DIM_NETHER);
+    if (!tn)
+        return 127.0f;
+    double d[WL_MAP_NY];
+    for (int j = 0; j < WL_MAP_NY; j++) {
+        int y = WL_MAP_Y0 + j * WL_MAP_STEP_Y;
+        d[j] = sampleNetherFinalDensity(&tn->base3dNoise, x, y, z);
+    }
+    int jc = (cut + 1 - WL_MAP_Y0) / WL_MAP_STEP_Y;
+    if (jc < 1)
+        jc = 1;
+    if (jc > WL_MAP_NY - 1)
+        jc = WL_MAP_NY - 1;
+    if (jc < WL_MAP_NY - 1 && d[jc] > 0.0)
+        return (float) (cut + 1);
+    for (int j = jc; j > 0; j--) {
+        double a = d[j - 1];
+        double b = d[j];
+        if (a > 0.0 && b <= 0.0)
+            return (float) (WL_MAP_Y0 + (j - 1) * WL_MAP_STEP_Y + WL_MAP_STEP_Y * a / (a - b));
+    }
+    return d[0] > 0.0 ? (float) (WL_MAP_Y0 + WL_MAP_NY * WL_MAP_STEP_Y) : (float) WL_MAP_MINY;
+}
+
+/* End map height: the End terrain density in 8-block y steps, then the same
+ * topmost zero crossing; columns with no terrain return MAP_MINY (-64). */
+static float endMapHeight(WLGen *wl, int x, int z)
+{
+    TerrainNoise *tn = dimTerrain(wl, DIM_END);
+    if (!tn)
+        return (float) WL_MAP_MINY;
+    double col[33];
+    sampleNoiseColumnEnd(col, &tn->sn, &tn->g.en, wlFloorDiv(x, 8), wlFloorDiv(z, 8), 0, 32);
+    double d[WL_MAP_NY];
+    for (int j = 0; j < WL_MAP_NY; j++) {
+        int y = WL_MAP_Y0 + j * WL_MAP_STEP_Y;
+        d[j] = (y >= 0 && y <= 128) ? col[y / 4] : -1.0;
+    }
+    for (int j = WL_MAP_NY - 1; j > 0; j--) {
+        double a = d[j - 1];
+        double b = d[j];
+        if (a > 0.0 && b <= 0.0)
+            return (float) (WL_MAP_Y0 + (j - 1) * WL_MAP_STEP_Y + WL_MAP_STEP_Y * a / (a - b));
+    }
+    return d[0] > 0.0 ? (float) (WL_MAP_Y0 + WL_MAP_NY * WL_MAP_STEP_Y) : (float) WL_MAP_MINY;
+}
+
+/*
+ * Map height grid at block coordinates: x0 + i * step, z0 + j * step. This is
+ * the map height path for every dimension: Overworld approximate surface,
+ * Nether cut-height surface, and End island density (void below the islands).
+ */
+WL_API int wl_gen_map_heights(void *handle, int dim, int cut, int x0, int z0, int step, int w, int h,
+                              float *out)
+{
+    WLGen *wl = (WLGen *) handle;
+    if (!wl || !wl->seeded || !out || dimIndex(dim) < 0 || w <= 0 || h <= 0)
+        return 0;
+    if (cut <= 0)
+        cut = WL_NETHER_CUT;
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            int bx = x0 + i * step;
+            int bz = z0 + j * step;
+            float height;
+            if (dim == DIM_OVERWORLD) {
+                const SurfaceNoise *sn = wl->surfaceReady ? &wl->surface : NULL;
+                height = 0.0f;
+                if (mapApproxHeight(&height, NULL, &wl->gen[dimIndex(DIM_OVERWORLD)], sn,
+                                    wlFloorDiv(bx, 4), wlFloorDiv(bz, 4), 1, 1) != 0)
+                    height = 63.0f;
+            } else if (dim == DIM_NETHER) {
+                height = netherMapHeight(wl, bx, bz, cut);
+            } else {
+                height = endMapHeight(wl, bx, bz);
+            }
+            out[j * w + i] = height;
+        }
+    }
+    return 1;
+}
+
+/*
+ * LOD density grid: the dimension's final density at noise-cell corners on a
+ * regular grid covering a padded 32 x 32 voxel node of a detail level. Level L
+ * has voxels of s = 2 << L blocks (2 .. 64), so a node spans 32 * s blocks.
+ * The grid starts one voxel outside the node on every side (the neighbour
+ * ring) and its spacing is G blocks horizontally and Gy vertically.
+ *
+ * `out` receives float[gn * gn * gyn] indexed (gx + gz * gn) * gyn + gy, or
+ * may be NULL to query the size. `meta` receives 10 ints:
+ *   [gx0, gz0, gn, gyn, G, Gy, y0, ny, s, sampleCount]
+ * Calling with `out == NULL` returns sampleCount, otherwise 1 on success.
+ */
+WL_API int wl_gen_lod_grid(void *handle, int dim, int level, int nx, int nz, float *out, int32_t *meta)
+{
+    WLGen *wl = (WLGen *) handle;
+    int idx = dimIndex(dim);
+    if (!wl || !wl->seeded || idx < 0 || level < 0 || level > 8 || !meta)
+        return 0;
+    if (dim == DIM_NETHER && wl->mc < MC_1_16_1)
+        return 0;
+    TerrainNoise *tn = dimTerrain(wl, dim);
+    if (!tn)
+        return 0;
+
+    const int N = 32;
+    const int s = 2 << level;
+    const int x0 = nx * N * s;
+    const int z0 = nz * N * s;
+    const int end = dim == DIM_END;
+
+    int G = end ? (s / 2 > 8 ? s / 2 : 8) : (level ? 2 * s : s);
+    if (G < 4)
+        G = 4;
+    int Gy;
+    if (end)
+        Gy = 4;
+    else {
+        Gy = level ? 2 * s : s;
+        if (Gy < 8)
+            Gy = 8;
+    }
+
+    int y0, top;
+    if (end) {
+        y0 = 0;
+        top = 128;
+    } else if (dim == DIM_OVERWORLD && wl->mc >= MC_1_18) {
+        y0 = -64;
+        top = 320;
+    } else {
+        y0 = 0;
+        top = 256;
+    }
+    const int ny = (top - y0 + s - 1) / s;
+
+    const int gx0 = wlFloorDiv(x0 - s, G) * G;
+    const int gz0 = wlFloorDiv(z0 - s, G) * G;
+    const int gn = (x0 + (N + 1) * s - gx0 + G - 1) / G + 1;
+    const int gyn = (ny * s + Gy - 1) / Gy + 1;
+    const int count = gn * gn * gyn;
+
+    if (out) {
+        int colYMax = (dim == DIM_OVERWORLD && wl->mc >= MC_1_18) ? 48 : 32;
+        double col[64];
+        const int cellWidth = end ? 8 : 4;
+        const int cellHeight = end ? 4 : 8;
+        const int colCells = colYMax + 1;
+        const int stepCells = Gy / cellHeight;
+        for (int gz = 0; gz < gn; gz++) {
+            int wz = gz0 + gz * G;
+            int cellZ = wlFloorDiv(wz, cellWidth);
+            for (int gx = 0; gx < gn; gx++) {
+                int wx = gx0 + gx * G;
+                int cellX = wlFloorDiv(wx, cellWidth);
+                sampleNoiseColumn(tn, cellX, cellZ, 0, colYMax, col);
+                float *dst = out + (gx + gz * gn) * gyn;
+                for (int gy = 0; gy < gyn; gy++) {
+                    int ci = gy * stepCells;
+                    if (ci >= colCells)
+                        ci = colCells - 1;
+                    dst[gy] = (float) col[ci];
+                }
+            }
+        }
+    }
+
+    meta[0] = gx0;
+    meta[1] = gz0;
+    meta[2] = gn;
+    meta[3] = gyn;
+    meta[4] = G;
+    meta[5] = Gy;
+    meta[6] = y0;
+    meta[7] = ny;
+    meta[8] = s;
+    meta[9] = count;
+    return out ? 1 : count;
 }
 
 /*

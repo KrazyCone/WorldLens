@@ -27,6 +27,26 @@ export interface WlExports {
   ) => number;
   wl_gen_biome_at: (handle: number, dim: number, x: number, y: number, z: number) => number;
   wl_gen_heights: (handle: number, x: number, z: number, w: number, h: number, out: number) => number;
+  wl_gen_map_heights: (
+    handle: number,
+    dim: number,
+    cut: number,
+    x0: number,
+    z0: number,
+    step: number,
+    w: number,
+    h: number,
+    out: number,
+  ) => number;
+  wl_gen_lod_grid: (
+    handle: number,
+    dim: number,
+    level: number,
+    nx: number,
+    nz: number,
+    out: number,
+    meta: number,
+  ) => number;
   wl_gen_terrain_chunk: (
     handle: number,
     dim: number,

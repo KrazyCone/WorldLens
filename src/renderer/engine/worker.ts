@@ -3,6 +3,8 @@ import wasmUrl from '../../../engine/wl_engine.wasm?url';
 import type { EngineRequest, EngineResponse } from '../../shared/engine';
 import { STRUCTURES } from '../../shared/structures';
 import { loadEngine, type EngineWasm } from './wasm';
+import { sampleChunkBiomes } from './terrainBiomes';
+import { MAP_MINY, MAP_NETHER_CUT, mapTileHeight } from '../features/map/mapPalette';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -15,7 +17,6 @@ let biomeNames: string[] = [];
 let oreNames: string[] = [];
 const cancelled = new Set<number>();
 const DIM_ARG = { nether: -1, overworld: 0, end: 1 } as const;
-
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function post(message: EngineResponse, transfer?: Transferable[]) {
@@ -60,10 +61,6 @@ function prettyOre(name: string) {
     .replace(/^ore_/, '')
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function yForDim(dimension: 'overworld' | 'nether' | 'end') {
-  return dimension === 'overworld' ? 63 : dimension === 'nether' ? 32 : 0;
 }
 
 function heightAt(x: number, z: number): number | null {
@@ -133,27 +130,122 @@ async function handleRequest(request: EngineRequest) {
       if (!seedReady) throw new Error('No world is loaded.');
       const { x, z, width, height, scale } = request;
       const count = width * height;
-      const out = e.alloc(count * 4);
-      try {
-        e.exports.wl_gen_biomes(handle, DIM_ARG[request.dimension], scale, x, request.y, z, width, height, out);
-        const biomes = new Int32Array(e.exports.memory.buffer, out, count).slice();
+      const dim = DIM_ARG[request.dimension];
+      const biomes = new Int32Array(count);
+      // x, z and y are block coordinates; scale is blocks per sample (4 =
+      // one biome cell). Each sample is taken at the raw biome (1:4) cell:
+      // wl_gen_biomes advances by `scale` biome cells per index, so a 1 x 1
+      // call is used per sample instead of the batch stride.
+      if (scale < 4) {
+        for (let j = 0; j < height; j++) {
+          for (let i = 0; i < width; i++) {
+            biomes[j * width + i] = e.exports.wl_gen_biome_at(handle, dim, x + i * scale, request.y, z + j * scale);
+          }
+        }
         return biomes;
-      } finally {
-        e.free(out);
       }
+      const yq = Math.floor(request.y / 4);
+      const point = e.alloc(4);
+      try {
+        for (let j = 0; j < height; j++) {
+          for (let i = 0; i < width; i++) {
+            const qx = Math.floor((x + i * scale) / 4);
+            const qz = Math.floor((z + j * scale) / 4);
+            const ok = e.exports.wl_gen_biomes(handle, dim, 4, qx, yq, qz, 1, 1, point);
+            biomes[j * width + i] = ok ? new Int32Array(e.exports.memory.buffer, point, 1)[0] : -1;
+          }
+        }
+      } finally {
+        e.free(point);
+      }
+      return biomes;
     }
     case 'heights': {
       if (!seedReady) throw new Error('No world is loaded.');
       const { x, z, width, height } = request;
       const count = width * height;
+      const stride = request.stride && request.stride > 1 ? request.stride : 1;
       const out = e.alloc(count * 4);
       try {
-        const ok = e.exports.wl_gen_heights(handle, x, z, width, height, out);
-        if (!ok) throw new Error('Surface height generation is not available for this dimension or version.');
-        return new Float32Array(e.exports.memory.buffer, out, count).slice();
+        if (stride === 1) {
+          const ok = e.exports.wl_gen_heights(handle, x, z, width, height, out);
+          if (!ok) throw new Error('Surface height generation is not available for this dimension or version.');
+          return new Float32Array(e.exports.memory.buffer, out, count).slice();
+        }
+        // Strided samples: wl_gen_heights has no step argument, so ask for one
+        // point at a time. The heights are at 1:4 scale, so x/z are cell indices.
+        const result = new Float32Array(count);
+        for (let j = 0; j < height; j++) {
+          for (let i = 0; i < width; i++) {
+            const ok = e.exports.wl_gen_heights(handle, x + i * stride, z + j * stride, 1, 1, out);
+            if (!ok) throw new Error('Surface height generation is not available for this dimension or version.');
+            result[j * width + i] = new Float32Array(e.exports.memory.buffer, out, 1)[0];
+          }
+        }
+        return result;
       } finally {
         e.free(out);
       }
+    }
+    case 'mapTile': {
+      if (!seedReady) throw new Error('No world is loaded.');
+      const { dimension, tx, tz, bpp, size, sea } = request;
+      const dim = DIM_ARG[dimension];
+      const x0 = tx * size * bpp;
+      const z0 = tz * size * bpp;
+      const hg = size / 8 + 1;
+      // Map height grid (every 8 pixels, step 8 * bpp blocks) for every
+      // dimension: Overworld approximate surface, Nether cut-height
+      // floor/cut (default Y 100), End island density with void at -64.
+      const heights = new Float32Array(hg * hg);
+      const grid = e.alloc(hg * hg * 4);
+      try {
+        const step = 8 * bpp;
+        const ok = e.exports.wl_gen_map_heights(handle, dim, MAP_NETHER_CUT, x0, z0, step, hg, hg, grid);
+        if (ok) {
+          heights.set(new Float32Array(e.exports.memory.buffer, grid, hg * hg));
+        } else {
+          heights.fill(dimension === 'end' ? MAP_MINY : sea);
+        }
+      } finally {
+        e.free(grid);
+      }
+      const biomes = new Int32Array(size * size);
+      // One point sample per pixel, in biome (1:4) coordinates:
+      // x >> 2, floor(max(h, sea)) >> 2, z >> 2. The pixel height is the
+      // bilinear interpolation of the coarse height grid (one value
+      // every 8 pixels); Nether and End have no water level (-1000).
+      // `wl_gen_biomes` with a 1 x 1 range and scale 4 returns the raw
+      // quart-cell biome without block-level Voronoi smoothing, so modern and
+      // legacy versions both give the same point sample.
+      const sampleSea = dimension === 'overworld' ? sea : -1000;
+      const quartX0 = Math.floor(x0 / 4);
+      const quartZ0 = Math.floor(z0 / 4);
+      const stepQ = Math.max(1, Math.round(bpp / 4));
+      const point = e.alloc(4);
+      try {
+        for (let j = 0; j < size; j++) {
+          for (let i = 0; i < size; i++) {
+            const h = mapTileHeight(heights, hg, i, j);
+            const yq = Math.floor(Math.max(h, sampleSea)) >> 2;
+            const ok = e.exports.wl_gen_biomes(
+              handle,
+              dim,
+              4,
+              quartX0 + i * stepQ,
+              yq,
+              quartZ0 + j * stepQ,
+              1,
+              1,
+              point,
+            );
+            biomes[j * size + i] = ok ? new Int32Array(e.exports.memory.buffer, point, 1)[0] : -1;
+          }
+        }
+      } finally {
+        e.free(point);
+      }
+      return { biomes, heights, heightGrid: hg };
     }
     case 'terrain': {
       if (!seedReady) throw new Error('No world is loaded.');
@@ -171,7 +263,6 @@ async function handleRequest(request: EngineRequest) {
       const solidPtr = e.alloc(256 * 384);
       const heightsPtr = e.alloc(256 * 4);
       const infoPtr = e.alloc(4 * 4);
-      const biomePtr = e.alloc(16 * 4);
       const transfer: Transferable[] = [];
       try {
         for (const chunk of request.chunks) {
@@ -182,12 +273,7 @@ async function handleRequest(request: EngineRequest) {
           const minY = info[1];
           const solid = new Uint8Array(e.exports.memory.buffer, solidPtr, 256 * height).slice();
           const surface = new Int32Array(e.exports.memory.buffer, heightsPtr, 256).slice();
-          const biomes = new Int32Array(256);
-          e.exports.wl_gen_biomes(handle, dim, 4, chunk.cx << 4, yForDim(request.dimension), chunk.cz << 4, 4, 4, biomePtr);
-          const coarse = new Int32Array(e.exports.memory.buffer, biomePtr, 16);
-          for (let x = 0; x < 16; x++) {
-            for (let z = 0; z < 16; z++) biomes[x * 16 + z] = coarse[(x >> 2) * 4 + (z >> 2)];
-          }
+          const biomes = sampleChunkBiomes(e, handle, dim, request.dimension, chunk.cx, chunk.cz);
           transfer.push(solid.buffer, surface.buffer, biomes.buffer);
           chunks.push({ cx: chunk.cx, cz: chunk.cz, dimension: request.dimension, minY, height, solid, surface, biomes });
         }
@@ -196,7 +282,6 @@ async function handleRequest(request: EngineRequest) {
         e.free(solidPtr);
         e.free(heightsPtr);
         e.free(infoPtr);
-        e.free(biomePtr);
       }
     }
     case 'structures': {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { StructureMarker } from '../../../shared/types';
 import { applyStructureDepth } from '../../../shared/features';
 import { BLOCK, blockIdForName } from './blocks';
-import { featureY, geodeAt, mineshaftAt, seedToNumber, structureDepth, treeForColumn } from './features';
+import { featureY, geodeAt, mineshaftAt, plantForColumn, seedToNumber, structureDepth, treeForColumn } from './features';
 
 function marker(key: 'geode' | 'mineshaft', x: number, z: number, y?: number): StructureMarker {
   return {
@@ -62,6 +62,30 @@ describe('feature placement', () => {
     }
     expect(placement).not.toBeNull();
     expect(placement!.height).toBeGreaterThan(3);
+  });
+
+  it('scatters real flowers and grass across meadows and flower forests', () => {
+    for (const biome of ['flower_forest', 'meadow']) {
+      const found = new Set<string>();
+      let tall = false;
+      for (let x = 0; x < 64; x++) {
+        for (let z = 0; z < 64; z++) {
+          const plant = plantForColumn(seedToNumber('flora'), x, z, biome);
+          if (!plant) continue;
+          found.add(plant.species);
+          if (plant.tall) tall = true;
+        }
+      }
+      expect(found.has('short_grass')).toBe(true);
+      expect(found.has('poppy')).toBe(true);
+      expect(found.has('dandelion')).toBe(true);
+      expect(tall).toBe(true);
+    }
+    for (const biome of ['ocean', 'deep_ocean', 'beach', 'snowy_plains', 'frozen_river']) {
+      for (let x = 0; x < 16; x++) {
+        for (let z = 0; z < 16; z++) expect(plantForColumn(seedToNumber('flora'), x, z, biome)).toBeNull();
+      }
+    }
   });
 
   it('does not place trees on beaches or in oceans', () => {

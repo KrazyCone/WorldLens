@@ -29,6 +29,8 @@ export interface OpenFileOptions {
 export interface BlockTexture {
   name: string;
   data: string;
+  /** Raw `.png.mcmeta` text when the game files have it (animation frames and timing). */
+  mcmeta?: string;
 }
 
 export interface BlockTexturePayload {

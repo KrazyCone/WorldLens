@@ -16,7 +16,7 @@ export function surfaceKindForBiome(name: string, height: number): SurfaceKind {
   if (biome.includes('desert') || biome.includes('beach')) return 'sand';
   if (biome.includes('badlands') || biome.includes('mesa')) return 'red_sand';
   if (biome.includes('snow') || biome.includes('frozen') || biome.includes('ice') || biome.includes('grove')) return 'snow';
-  if (biome.includes('stony') || biome.includes('windswept') || biome.includes('peaks') || biome.includes('meadow')) return 'stone';
+  if (biome.includes('stony') || biome.includes('windswept') || biome.includes('peaks')) return 'stone';
   if (biome.includes('mushroom')) return 'mycelium';
   if (biome.includes('mangrove') || biome.includes('swamp')) return 'moss';
   if (biome.includes('beach') || biome.includes('ocean')) return 'sand';

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { ChunkTerrain } from '../../engine/client';
+import { sampleChunkBiomes } from '../../engine/terrainBiomes';
 import { loadEngine, type EngineWasm } from '../../engine/wasm';
 import { buildChunkGeometry } from './terrain';
 
@@ -33,24 +34,17 @@ beforeAll(async () => {
   const solidPtr = e.alloc(256 * 384);
   const heightsPtr = e.alloc(256 * 4);
   const infoPtr = e.alloc(4 * 4);
-  const biomePtr = e.alloc(16 * 4);
   expect(e.exports.wl_gen_terrain_chunk(handle, 0, 0, 0, solidPtr, heightsPtr, infoPtr)).toBe(1);
   const info = new Int32Array(e.exports.memory.buffer, infoPtr, 4);
   const height = info[0];
   const minY = info[1];
   const solid = new Uint8Array(e.exports.memory.buffer, solidPtr, 256 * height).slice();
   const surface = new Int32Array(e.exports.memory.buffer, heightsPtr, 256).slice();
-  expect(e.exports.wl_gen_biomes(handle, 0, 4, 0, 63, 0, 4, 4, biomePtr)).toBe(1);
-  const coarse = new Int32Array(e.exports.memory.buffer, biomePtr, 16).slice();
-  const biomes = new Int32Array(256);
-  for (let x = 0; x < 16; x++) {
-    for (let z = 0; z < 16; z++) biomes[x * 16 + z] = coarse[(x >> 2) * 4 + (z >> 2)];
-  }
+  const biomes = sampleChunkBiomes(e, handle, 0, 'overworld', 0, 0);
   chunk = { cx: 0, cz: 0, dimension: 'overworld', minY, height, solid, surface, biomes };
   e.free(solidPtr);
   e.free(heightsPtr);
   e.free(infoPtr);
-  e.free(biomePtr);
   e.exports.wl_gen_free(handle);
 });
 
