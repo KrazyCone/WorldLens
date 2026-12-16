@@ -132,7 +132,13 @@ beforeAll(async () => {
 
   // A client jar in the launcher versions folder is preferred over the asset index.
   const version = '1.21.4';
-  const jarDir = path.join(home, '.minecraft', 'versions', version);
+  const launcherDir =
+    process.platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'minecraft')
+      : process.platform === 'win32'
+        ? path.join(appData, '.minecraft')
+        : path.join(home, '.minecraft');
+  const jarDir = path.join(launcherDir, 'versions', version);
   await mkdir(jarDir, { recursive: true });
   const png = Buffer.from(PNG_1X1, 'base64');
   const jar = storedZip([
